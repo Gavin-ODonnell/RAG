@@ -7,6 +7,7 @@ def test_defaults():
     assert s.llm_model == "qwen3:8b"
     assert s.top_k == 5 and s.chunk_size == 1500 and s.chunk_overlap == 100
     assert s.min_similarity == 0.5 and s.injection_threshold == 0.9
+    assert s.upload_dir == "data/uploads"
 
 
 def test_env_override_casts_types():

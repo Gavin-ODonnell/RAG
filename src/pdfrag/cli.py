@@ -28,21 +28,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         return args.handler(args, settings)
     except CliError as exc:
         return _fail(str(exc))
-    except DatabaseUnavailable as exc:
-        return _fail(f"{exc} - run: docker compose up -d")
-    except psycopg.OperationalError:
-        return _fail(
+    except (DatabaseUnavailable, psycopg.OperationalError, LLMUnavailable) as exc:
+        return _fail(service_error_message(exc, settings))
+    except KeyboardInterrupt:
+        return _fail("Interrupted.", code=130)
+
+
+def service_error_message(exc: Exception, settings: Settings) -> str:
+    """One-line message naming the unavailable service and how to fix it.
+
+    Handles ``DatabaseUnavailable``, ``psycopg.OperationalError`` and
+    ``LLMUnavailable``; shared by the CLI and the web app.
+    """
+    if isinstance(exc, DatabaseUnavailable):
+        return f"{exc} - run: docker compose up -d"
+    if isinstance(exc, psycopg.OperationalError):
+        return (
             f"Lost connection to database at {redact_url(settings.database_url)}"
             " - run: docker compose up -d"
         )
-    except LLMUnavailable as exc:
+    if isinstance(exc, LLMUnavailable):
         reason = f" ({exc.reason})" if exc.reason else ""
-        return _fail(
+        return (
             f"Cannot reach Ollama or model {exc.model!r}{reason} - is it running?"
             f" Try: ollama pull {exc.model}"
         )
-    except KeyboardInterrupt:
-        return _fail("Interrupted.", code=130)
+    raise TypeError(f"not a service error: {type(exc).__name__}")
 
 
 def _parser() -> argparse.ArgumentParser:

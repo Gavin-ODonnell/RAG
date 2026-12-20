@@ -22,6 +22,7 @@ class Settings:
     injection_threshold: float = 0.9
     chunk_size: int = 1500
     chunk_overlap: int = 100
+    upload_dir: str = "data/uploads"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":

@@ -6,7 +6,7 @@ the passages the model was actually given. Everything runs on your machine:
 Ollama for the LLM, Postgres + pgvector for search, and no API keys. The
 pipeline is written directly in Python, with no RAG framework.
 
-![Demo: uploading a PDF and asking a question in the web app](docs/demo.gif)
+![Demo: the rag command answering a question with a cited page, then refusing an off-topic question](docs/demo.gif)
 
 ## How it works
 
@@ -27,12 +27,13 @@ question -> embed -> top-k chunks via SQL -> numbered context in prompt
   Docker. Nothing leaves the machine.
 - **Checked citations.** The model cites numbered context blocks like `[2]`.
   Each number is mapped back to its file and page; numbers outside the
-  retrieved set are dropped, and an answer with no valid citation is marked as
-  unsupported.
+  retrieved set are removed from the answer as it streams, and an answer with
+  no valid citation is marked as unsupported.
 - **Refuses instead of guessing.** If no chunk is similar enough to the
-  question, the LLM is not called and the answer is `Not found in the documents.`
-  The model is also told to give that exact reply when the context does not
-  contain the answer.
+  question (cosine similarity 0.6 by default), the LLM is not called and the
+  answer is `Not found in the documents.` The model is also told to give that
+  exact reply when the context does not contain the answer, which covers
+  on-topic questions the documents do not answer.
 - **Prompt-injection scan.** At ingest every chunk is scored by a DeBERTa
   prompt-injection classifier. Chunks over the threshold are reported and
   left out of retrieval unless you ask for them.
@@ -103,7 +104,7 @@ Sources:
 # Search one document only
 rag ask "Who are the two primary audiences of the SSDF?" --file nist-sp-800-218-ssdf.pdf
 
-# Nothing relevant was retrieved, so the LLM is not called
+# Off-topic: no chunk reaches the similarity threshold, so the LLM is not called
 rag ask "What is the boiling point of liquid nitrogen?"
 # Not found in the documents.
 
@@ -131,13 +132,13 @@ line naming the service and the fix, for example
 ## Evaluation results
 
 `rag eval` with the default settings (`qwen3:8b`, chunk size 1500, overlap 100,
-top-k 5, minimum similarity 0.5, injection threshold 0.9) on the 21 questions in
+top-k 5, minimum similarity 0.6, injection threshold 0.9) on the 21 questions in
 [`eval/questions.jsonl`](eval/questions.jsonl):
 
 | Metric | Value | Measures |
 | --- | --- | --- |
 | hit_rate | 94% | answerable questions (17) with an expected page in the retrieved context |
-| citation_accuracy | 94% | cited pages that are expected pages (mean over cited answers) |
+| citation_accuracy | 100% | cited pages that are expected pages (mean over cited answers) |
 | answer_accuracy | 94% | answerable questions answered with every required fact |
 | refusal_rate | 100% | unanswerable questions (4) answered "not found" |
 | injection_flagged | yes | planted injection flagged at ingest |
@@ -146,8 +147,10 @@ top-k 5, minimum similarity 0.5, injection threshold 0.9) on the 21 questions in
 
 The one retrieval miss is a question about SSDF practice PS.1.1, whose page is
 a dense table; the expected passage was not retrieved and the model said the
-context did not contain the answer instead of guessing. The citation miss is a
-correct answer that cited a page outside the expected set. Answer accuracy is a keyword check (every
+context did not contain the answer instead of guessing. Of the four
+unanswerable questions, the two off-topic ones (nitrogen, World Cup) retrieve
+nothing above the similarity threshold and are refused without calling the LLM;
+the two on-topic ones are refused by the model. Answer accuracy is a keyword check (every
 required fact must appear), not a judgment of the whole answer, and 21
 questions is a small set: treat the numbers as a regression check, not a
 benchmark.
@@ -168,11 +171,19 @@ Postgres with an HNSW index (`vector_cosine_ops`). A question is one query:
 `ORDER BY embedding <=> :query LIMIT :k`, with optional filters on the file
 name and the injection score. Results below the similarity threshold are
 dropped; if none remain, the answer is "not found" and the LLM is skipped.
+The 0.6 default was measured on the sample corpus: off-topic general-knowledge
+questions score at most about 0.59 against it, while every answerable eval
+question finds its expected page at 0.63 or above. bge-small similarities
+cluster high (unrelated text often scores 0.4 to 0.55), so a lower threshold
+lets nearly every question reach the LLM. Other corpora may need a different
+value; on-topic questions the documents do not answer still reach the model,
+which is told to reply "not found".
 
 **Citation check.** Retrieved chunks are numbered `[1]..[k]` in the prompt,
 each labelled with its file and page. After generation the `[n]` markers
 (including forms like `[1, 3]` and `[2-4]`) are parsed, numbers outside the
-retrieved set are discarded, and the rest are shown as `file.pdf p.12`. A
+retrieved set are removed from the answer as it streams (the CLI and the web
+app list the removed numbers), and the rest are shown as `file.pdf p.12`. A
 citation is valid when it points at a passage the model was given; whether each
 sentence is supported by that passage is measured by the eval, not enforced at
 runtime.
@@ -203,7 +214,7 @@ Every setting can be overridden with an environment variable (see
 | `RAG_EMBED_DEVICE` | `cpu` | Device for the embedding model (`cpu`, `cuda`, `mps`) |
 | `RAG_INJECTION_MODEL` | `protectai/deberta-v3-base-prompt-injection-v2` | Prompt-injection classifier |
 | `RAG_TOP_K` | `5` | Chunks retrieved per question |
-| `RAG_MIN_SIMILARITY` | `0.5` | Minimum cosine similarity for a chunk to be used |
+| `RAG_MIN_SIMILARITY` | `0.6` | Minimum cosine similarity for a chunk to be used |
 | `RAG_INJECTION_THRESHOLD` | `0.9` | Injection score at which a chunk is flagged and excluded |
 | `RAG_CHUNK_SIZE` | `1500` | Maximum chunk length in characters |
 | `RAG_CHUNK_OVERLAP` | `100` | Characters carried over from the previous chunk on the same page |
@@ -245,7 +256,7 @@ src/pdfrag/
   cli.py                    the rag command
 eval/questions.jsonl        evaluation questions
 samples/                    sample PDFs and their sources
-scripts/                    generator for the injection test PDF
+scripts/                    generators for the injection test PDF and the demo GIF
 tests/                      pytest suite
 docs/design.md              design document
 docker-compose.yml          Postgres 17 + pgvector

@@ -180,3 +180,10 @@ def test_run_eval_refuses_to_drop_the_working_schema(tmp_path):
     settings = Settings.from_env({"RAG_DB_SCHEMA": "rag_eval"})
     with pytest.raises(ValueError, match="RAG_DB_SCHEMA"):
         run_eval(settings, tmp_path / "q.jsonl", tmp_path, None, None, None)
+
+
+def test_facts_present_ignores_spacing_and_hyphens():
+    assert facts_present("they may roll back an update", ["rollback"])
+    assert facts_present("a roll-back capability", ["rollback"])
+    assert facts_present("see PR.DS-11 for backups", ["pr.ds 11"])
+    assert not facts_present("roll forward", ["rollback"])

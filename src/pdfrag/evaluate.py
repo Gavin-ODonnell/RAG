@@ -7,6 +7,7 @@ refusals and prompt-injection handling.
 """
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,9 +85,17 @@ def citation_accuracy(citations: list[Citation], expected: list[dict]) -> float 
 
 
 def facts_present(text: str, facts: list[str]) -> bool:
-    """True if every fact appears in ``text`` (case-insensitive substring match)."""
-    lowered = text.lower()
-    return all(fact.lower() in lowered for fact in facts)
+    """True if every fact appears in ``text``.
+
+    Case-insensitive substring match that ignores whitespace and hyphens, so
+    "roll back" and "roll-back" match "rollback".
+    """
+    squashed = _squash(text)
+    return all(_squash(fact) in squashed for fact in facts)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[\s\-]+", "", text.lower())
 
 
 def load_questions(path: Path) -> list[dict]:

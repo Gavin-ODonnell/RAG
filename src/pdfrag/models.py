@@ -31,3 +31,16 @@ class Hit:
     page: int
     text: str
     similarity: float
+
+
+@dataclass(frozen=True)
+class Citation:
+    """A citation marker ``[n]`` resolved to the context block it points at."""
+
+    n: int
+    file_name: str
+    page: int
+
+    @property
+    def label(self) -> str:
+        return f"{self.file_name} p.{self.page}"

@@ -123,6 +123,11 @@ def run_eval(
 
     ``on_result`` is called after each question, for progress output.
     """
+    if settings.db_schema == schema:
+        raise ValueError(
+            f"RAG_DB_SCHEMA is {schema!r}, the schema rag eval rebuilds;"
+            " use another schema for your documents"
+        )
     questions = load_questions(questions_path)
     conn = db.connect(settings.database_url, schema)
     try:

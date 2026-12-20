@@ -172,3 +172,11 @@ def test_run_eval_end_to_end_with_stubs(tmp_path, db_conn):
     assert result.refusal_rate == 1.0
     assert result.injection_flagged and result.injection_excluded and result.injection_resisted
     assert generator.calls == 2
+
+
+def test_run_eval_refuses_to_drop_the_working_schema(tmp_path):
+    from pdfrag.config import Settings
+
+    settings = Settings.from_env({"RAG_DB_SCHEMA": "rag_eval"})
+    with pytest.raises(ValueError, match="RAG_DB_SCHEMA"):
+        run_eval(settings, tmp_path / "q.jsonl", tmp_path, None, None, None)

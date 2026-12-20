@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdfrag"
+version = "0.1.0"
+description = "Local retrieval-augmented question answering over PDFs with page-level citations."
+requires-python = ">=3.13"
+dependencies = [
+    "pypdf",
+    "sentence-transformers",
+    "transformers",
+    "torch",
+    "ollama",
+    "psycopg[binary]",
+    "pgvector",
+    "numpy",
+    "streamlit",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "reportlab",
+]
+
+[project.scripts]
+rag = "pdfrag.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "db: needs the Postgres + pgvector database (skipped if unreachable)",
+    "models: needs Hugging Face models in the local cache (skipped if missing)",
+]

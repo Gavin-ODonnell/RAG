@@ -159,3 +159,52 @@ def test_ingest_report_defaults_are_independent():
     b = IngestReport("b.pdf", "ingested")
     a.flagged.append((1, 0.95))
     assert b.flagged == [] and a.chunks == 0 and a.message == ""
+
+
+def test_same_content_under_new_name_names_the_original(db_conn, embedder, tmp_pdf_factory, tmp_path):
+    first = tmp_pdf_factory("geo.pdf", [VOLCANO])
+    copy = tmp_path / "copy-of-geo.pdf"
+    copy.write_bytes(first.read_bytes())
+    assert ingest_path(db_conn, first, embedder, SETTINGS)[0].status == "ingested"
+    [report] = ingest_path(db_conn, copy, embedder, SETTINGS)
+    assert report.status == "skipped"
+    assert report.message == "same content as geo.pdf"
+    assert store.list_files(db_conn) == ["geo.pdf"]
+
+
+def test_unchanged_file_still_reports_unchanged(db_conn, embedder, tmp_pdf_factory):
+    path = tmp_pdf_factory("geo.pdf", [VOLCANO])
+    ingest_path(db_conn, path, embedder, SETTINGS)
+    [report] = ingest_path(db_conn, path, embedder, SETTINGS)
+    assert report.status == "skipped" and report.message == "unchanged"
+
+
+class ExplodingScanner:
+    """Fails on one file's text, works on the rest."""
+
+    def score(self, texts):
+        if any("Glaciers" in t for t in texts):
+            raise RuntimeError("classifier crashed")
+        return [0.01 for _ in texts]
+
+
+def test_folder_ingest_continues_after_model_failure(db_conn, embedder, tmp_pdf_factory):
+    a = tmp_pdf_factory("a.pdf", [GLACIER])
+    tmp_pdf_factory("b.pdf", [VOLCANO])
+    reports = ingest_path(db_conn, a.parent, embedder, SETTINGS, ExplodingScanner())
+    by_name = {r.file_name: r for r in reports}
+    assert by_name["a.pdf"].status == "error" and "classifier crashed" in by_name["a.pdf"].message
+    assert by_name["b.pdf"].status == "ingested"
+    assert store.list_files(db_conn) == ["b.pdf"]
+
+
+def test_database_errors_still_propagate(db_conn, embedder, tmp_pdf_factory, monkeypatch):
+    import psycopg
+
+    def broken(*args, **kwargs):
+        raise psycopg.OperationalError("server closed the connection")
+
+    monkeypatch.setattr(store, "replace_document", broken)
+    path = tmp_pdf_factory("geo.pdf", [VOLCANO])
+    with pytest.raises(psycopg.OperationalError):
+        ingest_path(db_conn, path, embedder, SETTINGS)

@@ -15,6 +15,12 @@ def find_document(conn: psycopg.Connection, file_hash: str) -> int | None:
     return row[0] if row else None
 
 
+def document_name(conn: psycopg.Connection, file_hash: str) -> str | None:
+    """Return the file name stored for this content hash, if any."""
+    row = conn.execute("SELECT file_name FROM documents WHERE file_hash = %s", (file_hash,)).fetchone()
+    return row[0] if row else None
+
+
 def replace_document(
     conn: psycopg.Connection,
     file_name: str,

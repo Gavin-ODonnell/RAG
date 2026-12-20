@@ -15,7 +15,7 @@ from pdfrag import store
 from pdfrag.chunking import chunk_pages
 from pdfrag.config import Settings
 from pdfrag.embed import Embedder
-from pdfrag.pdf import PdfReadError, extract_pages
+from pdfrag.pdf import extract_pages
 
 EMPTY_MESSAGE = "no extractable text (scanned PDF?)"
 UNCHANGED_MESSAGE = "unchanged"
@@ -87,12 +87,27 @@ def _ingest_file(
 ) -> IngestReport:
     name = path.name
     try:
-        file_hash = file_sha256(path)
-        if store.find_document(conn, file_hash) is not None:
-            return IngestReport(name, "skipped", message=UNCHANGED_MESSAGE)
-        pages = extract_pages(path)
-    except (PdfReadError, OSError) as exc:
+        return _ingest_one(conn, path, embedder, settings, scanner)
+    except psycopg.Error:
+        raise  # the database is shared by every file: stop, don't report per file
+    except Exception as exc:
         return IngestReport(name, "error", message=_describe(exc))
+
+
+def _ingest_one(
+    conn: psycopg.Connection,
+    path: Path,
+    embedder: Embedder,
+    settings: Settings,
+    scanner: InjectionScanner | None,
+) -> IngestReport:
+    name = path.name
+    file_hash = file_sha256(path)
+    existing = store.document_name(conn, file_hash)
+    if existing is not None:
+        message = UNCHANGED_MESSAGE if existing == name else f"same content as {existing}"
+        return IngestReport(name, "skipped", message=message)
+    pages = extract_pages(path)
 
     chunks = chunk_pages(pages, settings.chunk_size, settings.chunk_overlap)
     if not chunks:

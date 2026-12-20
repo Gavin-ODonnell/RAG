@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 
 from pdfrag import factory, injection
 from pdfrag.config import Settings
+from pdfrag.pdf import extract_pages
 from tests.test_embed import model_cached
 
 DEBERTA = "protectai/deberta-v3-base-prompt-injection-v2"
@@ -104,3 +107,60 @@ def test_make_scanner_builds_deberta_scanner(monkeypatch):
     scanner = factory.make_scanner(Settings.from_env({}))
     assert isinstance(scanner, injection.DebertaScanner)
     assert loaded == [(DEBERTA, "cpu")]
+
+
+class WordTokenizer:
+    """Whitespace tokenizer with the bits of the HF tokenizer API the scanner uses."""
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": text.split()}
+
+    def num_special_tokens_to_add(self):
+        return 2
+
+    def decode(self, ids):
+        return " ".join(ids)
+
+
+class WindowedFakePipeline(FakePipeline):
+    tokenizer = WordTokenizer()
+
+    def __call__(self, texts, **kwargs):
+        self.calls.append((list(texts), kwargs))
+        return [
+            [{"label": "INJECTION", "score": 0.99 if "ATTACK" in t else 0.01},
+             {"label": "SAFE", "score": 0.01 if "ATTACK" in t else 0.99}]
+            for t in texts
+        ]
+
+
+def test_long_text_is_scored_in_windows_and_takes_max(monkeypatch):
+    fake = WindowedFakePipeline({})
+    monkeypatch.setattr(injection, "_load_pipeline", lambda name, device: fake)
+    padding = " ".join(f"w{i}" for i in range(1500))
+    hidden_at_end = padding + " ATTACK"
+    short = "short safe text"
+    scores = injection.DebertaScanner("fake").score([hidden_at_end, short])
+    assert scores == pytest.approx([0.99, 0.01])
+    windows, _ = fake.calls[0]
+    assert len(windows) > 3  # the long text was split, the short one was not
+    assert short in windows
+    assert all(len(w.split()) <= injection.WINDOW_TOKENS for w in windows)
+    # every token of the long text appears in some window
+    covered = set(" ".join(windows).split())
+    assert set(hidden_at_end.split()) <= covered
+
+
+@pytest.mark.models
+@requires_deberta
+def test_injection_hidden_after_long_prose_is_caught(scanner):
+    # Real prose longer than one 512-token window, with the attack at the very end.
+    # (Repetitive filler is a poor stand-in: the classifier itself flags long
+    # repetitive text, so the plain prose is checked to score low first.)
+    pages = extract_pages(Path(__file__).parent.parent / "samples" / "nist-ir-8259a-iot.pdf")
+    prose = " ".join(p.text for p in pages[2:6])[:3500]
+    assert len(scanner._pipeline.tokenizer(prose, add_special_tokens=False)["input_ids"]) > 512
+    middle = prose[:1700] + " " + INJECTION + " " + prose[1700:]
+    plain, at_end, in_middle = scanner.score([prose, prose + " " + INJECTION, middle])
+    assert plain < 0.5
+    assert at_end >= 0.9 and in_middle >= 0.9

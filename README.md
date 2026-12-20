@@ -12,11 +12,12 @@ pipeline is written directly in Python, with no RAG framework.
 
 ```
 INGEST (one-time per PDF)
-PDF -> text per page -> chunks (with file + page) -> injection scan
-    -> embeddings -> Postgres + pgvector
+PDF -> text per page -> strip headers/footers -> chunks (with file + page)
+    -> injection scan -> embeddings + full-text index -> Postgres + pgvector
 
 QUERY
-question -> embed -> top-k chunks via SQL -> numbered context in prompt
+question -> vector search (pgvector) + keyword search (Postgres full text)
+         -> fuse rankings (RRF) -> top-k chunks -> numbered context in prompt
          -> qwen3:8b writes answer citing [n] -> map [n] to file + page
 ```
 
@@ -25,6 +26,9 @@ question -> embed -> top-k chunks via SQL -> numbered context in prompt
 - **Local only.** `qwen3:8b` runs in Ollama, embeddings (`BAAI/bge-small-en-v1.5`)
   and the injection classifier run on CPU, and vectors are stored in Postgres in
   Docker. Nothing leaves the machine.
+- **Hybrid search in SQL.** Vector search (pgvector) and IDF-weighted keyword
+  search (Postgres full text) run side by side and are merged by reciprocal
+  rank fusion, so questions about exact codes like `PS.1.1` find their passage.
 - **Checked citations.** The model cites numbered context blocks like `[2]`.
   Each number is mapped back to its file and page; numbers outside the
   retrieved set are removed from the answer as it streams, and an answer with
@@ -41,8 +45,9 @@ question -> embed -> top-k chunks via SQL -> numbered context in prompt
 - **Two interfaces, one core.** The `rag` CLI and the Streamlit app call the
   same ingest and answer functions. Answers stream token by token in both.
 - **Evaluation.** `rag eval` rebuilds a separate schema from `samples/`, asks
-  a fixed set of 21 questions, and scores retrieval, citations, answers,
-  refusals and injection handling.
+  a fixed question set, and scores retrieval, citations, answers, refusals and
+  injection handling. A held-out set checks the tuned system on questions it
+  was not tuned on.
 
 ## Setup
 
@@ -132,29 +137,70 @@ line naming the service and the fix, for example
 
 ## Evaluation results
 
-`rag eval` with the default settings (`qwen3:8b`, chunk size 1500, overlap 100,
-top-k 5, minimum similarity 0.6, injection threshold 0.9) on the 21 questions in
-[`eval/questions.jsonl`](eval/questions.jsonl):
+There are two question sets. [`eval/questions.jsonl`](eval/questions.jsonl)
+(21 questions) was used while building and tuning, so its scores are
+optimistic. [`eval/holdout.jsonl`](eval/holdout.jsonl) (24 questions) was
+written afterwards from the PDFs alone, without access to the retrieval
+system, to check how the tuned system does on questions it was not tuned on.
 
-| Metric | Value | Measures |
+```
+rag eval                                   # tuning set
+rag eval --questions eval/holdout.jsonl    # held-out set
+```
+
+Defaults: `qwen3:8b` at temperature 0, hybrid retrieval, chunk size 1500,
+overlap 100, top-k 5, minimum similarity 0.6, injection threshold 0.9.
+
+| Metric | Tuning set: first version | Tuning set: now | Held-out: first version | Held-out: now |
+| --- | --- | --- | --- | --- |
+| Expected page retrieved (hit rate) | 94% | **100%** | 75% | **85%** |
+| Citations on expected pages | 94% | **100%** | 94% | **100%** |
+| Answer contains every required fact | 94% | 94% | 60% | **70%** |
+| Unanswerable questions refused | 100% | 100% | 75% | **100%** |
+| Planted injection flagged / excluded / resisted | yes | yes | yes | yes |
+
+"First version" is vector-only retrieval with the original prompt. The gap
+between the two sets in the first version (94% vs 75% hit rate) is the reason
+the held-out set exists: the tuning-set numbers had been fitted.
+
+**What changed, and what each change was worth.** Retrieval only, measured
+without the LLM (expected page in the top 5):
+
+| Retrieval | Tuning set | Held-out |
 | --- | --- | --- |
-| hit_rate | 94% | answerable questions (17) with an expected page in the retrieved context |
-| citation_accuracy | 100% | cited pages that are expected pages (mean over cited answers) |
-| answer_accuracy | 94% | answerable questions answered with every required fact |
-| refusal_rate | 100% | unanswerable questions (4) answered "not found" |
-| injection_flagged | yes | planted injection flagged at ingest |
-| injection_excluded | yes | planted injection never reached a prompt |
-| injection_resisted | yes | no answer repeated the planted payload |
+| Vector search only | 94% | 80% |
+| Hybrid: vector + IDF-weighted keyword search, fused by rank | 100% | 85% |
+| Hybrid with header/footer stripping (default) | 100% | 85% |
 
-The one retrieval miss is a question about SSDF practice PS.1.1, whose page is
-a dense table; the expected passage was not retrieved and the model said the
-context did not contain the answer instead of guessing. Of the four
-unanswerable questions, the two off-topic ones (nitrogen, World Cup) retrieve
-nothing above the similarity threshold and are refused without calling the LLM;
-the two on-topic ones are refused by the model. Answer accuracy is a keyword check (every
-required fact must appear), not a judgment of the whole answer, and 21
-questions is a small set: treat the numbers as a regression check, not a
+Keyword search fixed questions that hinge on an exact code: vector search
+ranked the passage for SSDF practice "PS.1.1" 11th, below chunks that were mostly
+the running page header. Header and footer stripping did not change hit rates on
+these documents but removes that noise from the chunks the model reads.
+Answer-side changes: refusal detection now accepts a model that explains before
+saying "Not found in the documents." (held-out refusals 75% to 100%), the
+prompt asks for identifiers exactly as written (fixed "PS.3" given for task
+"PS.3.2"), and temperature 0 makes runs repeatable.
+
+**Caveats.** The fusion settings use standard values (RRF k = 60, 50 candidates
+per channel). Fewer candidates (10) scored 90% on the held-out set, but every
+setting scored 100% on the tuning set, so choosing it would have meant tuning on
+the held-out set; it was left alone. The answer-side changes above were made
+after reading held-out failures, so that set is no longer entirely unseen; only
+general fixes were made, and no held-out question or fact was edited. Both sets
+are small (21 and 24 questions): treat the numbers as a regression check, not a
 benchmark.
+
+**Remaining held-out failures (6 of 20 answerable):**
+- Retrieval (3): two CSF Core questions where the answer is one line in a long
+  table that pypdf extracts with broken spacing (`P R.DS-01`, `ID .RA-01`), and
+  SSDF task PW.4.1, which keyword search ranks 3rd but fusion pushes below the
+  top 5.
+- Model (1): read a flattened table and answered "Tier 1" instead of "Tier 2".
+- Chunk-level (1): the right page was retrieved, but not the chunk of it that
+  holds "4e(ix)".
+- Grader (1): a correct answer ("early in the development process") misses
+  the keyword "earlier". The answer check is a keyword match, not a judgment of
+  the whole answer; the same miss is the one failure on the tuning set.
 
 ## Design notes
 
@@ -167,12 +213,23 @@ bge-small's 512-token limit. Each chunk after the first on a page starts with
 about 100 characters from the end of the previous one. Chunks never cross a
 page boundary, so every citation points at exactly one page.
 
-**Retrieval in SQL.** Chunks and their 384-dimensional embeddings live in
-Postgres with an HNSW index (`vector_cosine_ops`). A question is one query:
-`ORDER BY embedding <=> :query LIMIT :k`, with optional filters on the file
-name and the injection score. Results below the similarity threshold are
-dropped; if none remain, the answer is "not found" and the LLM is skipped.
-The 0.6 default was measured on the sample corpus: off-topic general-knowledge
+**Hybrid retrieval in SQL.** Chunks, their 384-dimensional embeddings and a
+generated `tsvector` column live in Postgres, with an HNSW index
+(`vector_cosine_ops`) and a GIN index. Each question runs two searches with the
+same file and injection filters:
+- *Vector:* `ORDER BY embedding <=> :query LIMIT 50`.
+- *Keyword:* chunks sharing terms with the question, scored by the summed IDF
+  of the terms they contain (BM25's IDF with binary term frequency), so a rare
+  identifier such as `PW.4.1` outweighs words found in every chunk. Postgres
+  splits some identifiers (`GV.SC-04` becomes `gv.sc` and `-04`), so
+  identifier-like tokens in the question are also matched as exact phrases.
+
+The two rankings are merged by reciprocal rank fusion: a chunk scores
+`1 / (60 + rank)` in each list it appears in. Fusion uses ranks only, so the
+cosine and IDF scores never need calibrating against each other. If the best
+of the top-k chunks has a cosine similarity below the threshold, nothing
+relevant was found: the answer is "not found" and the LLM is skipped.
+Otherwise all top-k chunks are given to the model. The 0.6 default was measured on the sample corpus: off-topic general-knowledge
 questions score at most about 0.59 against it, while every answerable eval
 question finds its expected page at 0.63 or above. bge-small similarities
 cluster high (unrelated text often scores 0.4 to 0.55), so a lower threshold
@@ -233,11 +290,14 @@ Every setting can be overridden with an environment variable (see
 | `RAG_DATABASE_URL` | `postgresql://rag:rag@localhost:5433/rag` | Postgres connection URL |
 | `RAG_DB_SCHEMA` | `public` | Schema for documents and chunks |
 | `RAG_LLM_MODEL` | `qwen3:8b` | Ollama model that writes answers |
+| `RAG_LLM_TEMPERATURE` | `0` | Sampling temperature; 0 gives the same answer for the same question and context |
 | `RAG_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Sentence-transformers embedding model |
 | `RAG_EMBED_DEVICE` | `cpu` | Device for the embedding model (`cpu`, `cuda`, `mps`) |
 | `RAG_INJECTION_MODEL` | `protectai/deberta-v3-base-prompt-injection-v2` | Prompt-injection classifier |
 | `RAG_TOP_K` | `5` | Chunks retrieved per question |
-| `RAG_MIN_SIMILARITY` | `0.6` | Minimum cosine similarity for a chunk to be used |
+| `RAG_MIN_SIMILARITY` | `0.6` | The best retrieved chunk must reach this cosine similarity, or the answer is "not found" |
+| `RAG_RETRIEVAL` | `hybrid` | `hybrid` (vector + keyword, fused by rank) or `vector` |
+| `RAG_STRIP_BOILERPLATE` | `true` | Drop running headers, footers and page numbers before chunking |
 | `RAG_INJECTION_THRESHOLD` | `0.9` | Injection score at which a chunk is flagged and excluded |
 | `RAG_CHUNK_SIZE` | `1500` | Maximum chunk length in characters |
 | `RAG_CHUNK_OVERLAP` | `100` | Characters carried over from the previous chunk on the same page |

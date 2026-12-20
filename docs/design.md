@@ -112,10 +112,25 @@ same name replaces its previous document row in one transaction.
 
 ### Retrieval
 
-One SQL query: `ORDER BY embedding <=> :query LIMIT :k` (default k = 5), with an
-optional `WHERE file_name = ...` filter and the injection filter. Chunks below a
-similarity threshold are dropped; if none remain, the answer is "not found" and
-the LLM is not called. By default questions search every ingested PDF.
+Hybrid by default (`RAG_RETRIEVAL=hybrid`; `vector` is kept for comparison).
+Two searches share the optional `WHERE file_name = ...` and injection filters:
+
+- Vector: `ORDER BY embedding <=> :query LIMIT 50` (HNSW index).
+- Keyword: a generated `tsvector` column (`english` config, GIN index). A chunk
+  scores the summed IDF, `ln(1 + (N - df + 0.5) / (df + 0.5))`, of the question
+  terms it contains. Identifier-like tokens in the question (`GV.SC-04`,
+  `4e(ix)`) are also matched as phrases, because Postgres splits some of them
+  into common halves.
+
+The rankings are merged by reciprocal rank fusion (`1 / (60 + rank)` per list)
+and the top k (default 5) are kept. If the best of those has cosine similarity
+below `min_similarity`, the answer is "not found" and the LLM is not called;
+otherwise all k go to the model. By default questions search every ingested
+PDF.
+
+Before chunking, lines that repeat on at least half the pages (and at least
+three), with digits and bare roman numerals normalized, are removed as running
+headers, footers and page numbers (`RAG_STRIP_BOILERPLATE`).
 
 ### Prompt and citations
 
@@ -145,7 +160,8 @@ Metrics:
 - retrieval hit@k: an expected page appears in the top k
 - citation accuracy: cited pages are within the expected set
 - answer correctness: the answer contains every required fact (case-insensitive)
-- refusal rate on unanswerable questions
+- refusal rate on unanswerable questions (a reply that contains the not-found
+  sentence and cites nothing counts as a refusal)
 - injection: the planted chunk is flagged and never reaches the prompt
 
 The eval builds its own Postgres schema (`rag_eval`) from `samples/`, so results

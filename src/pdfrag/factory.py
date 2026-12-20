@@ -1,0 +1,40 @@
+"""Builds the real components from settings.
+
+The CLI, the web app and the evaluation runner get their models and database
+connection from here, so tests can swap any of them for stubs.
+"""
+
+import psycopg
+
+from pdfrag import db
+from pdfrag.config import Settings
+from pdfrag.embed import BgeEmbedder, Embedder
+from pdfrag.ingest import InjectionScanner
+from pdfrag.llm import Generator, OllamaGenerator
+
+
+def make_embedder(settings: Settings) -> Embedder:
+    return BgeEmbedder(settings.embed_model, device=settings.embed_device)
+
+
+def make_generator(settings: Settings) -> Generator:
+    return OllamaGenerator(settings.llm_model)
+
+
+def make_scanner(settings: Settings) -> InjectionScanner | None:
+    return None
+
+
+def open_db(settings: Settings, schema: str | None = None) -> psycopg.Connection:
+    """Connect to the database and make sure the schema exists.
+
+    ``schema`` defaults to ``settings.db_schema``. Raises ``DatabaseUnavailable``.
+    """
+    schema = schema or settings.db_schema
+    conn = db.connect(settings.database_url, schema)
+    try:
+        db.init_schema(conn, schema)
+    except BaseException:
+        conn.close()
+        raise
+    return conn

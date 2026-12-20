@@ -20,3 +20,14 @@ class Chunk:
     page: int
     chunk_index: int
     text: str
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A retrieved chunk with its cosine similarity to the query."""
+
+    chunk_id: int
+    file_name: str
+    page: int
+    text: str
+    similarity: float

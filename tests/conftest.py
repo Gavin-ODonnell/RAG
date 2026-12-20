@@ -5,6 +5,10 @@ import pytest
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
+from pdfrag.config import Settings
+
+TEST_SCHEMA = "rag_test"
+
 FONT = "Helvetica"
 FONT_SIZE = 9
 LEADING = 11
@@ -39,3 +43,24 @@ def tmp_pdf_factory(tmp_path):
         return make_pdf(tmp_path / name, pages)
 
     return factory
+
+
+@pytest.fixture
+def db_conn():
+    """Connection to an empty ``rag_test`` schema; skips when the database is down."""
+    from pdfrag import db
+
+    settings = Settings.from_env()
+    try:
+        conn = db.connect(settings.database_url, TEST_SCHEMA)
+    except db.DatabaseUnavailable as exc:
+        pytest.skip(str(exc))
+    try:
+        db.drop_schema(conn, TEST_SCHEMA)
+        db.init_schema(conn, TEST_SCHEMA)
+        yield conn
+    finally:
+        try:
+            db.drop_schema(conn, TEST_SCHEMA)
+        finally:
+            conn.close()

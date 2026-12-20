@@ -49,7 +49,7 @@ def test_answer_with_valid_and_invalid_citations(geo, embedder):
     answer = answer_question(VOLCANO_Q, geo, embedder, generator, SETTINGS)
     assert generator.calls == 1
     assert answer.question == VOLCANO_Q
-    assert answer.text == "X is Y [1] and Z [7]."
+    assert answer.text == "X is Y [1] and Z."
     assert answer.hits and answer.hits[0].file_name == "geo.pdf" and answer.hits[0].page == 1
     assert all(h.similarity >= SETTINGS.min_similarity for h in answer.hits)
     assert answer.citations == [Citation(1, "geo.pdf", 1)]
@@ -102,8 +102,22 @@ def test_on_token_receives_stream(geo, embedder):
     answer = answer_question(
         VOLCANO_Q, geo, embedder, StubGenerator(tokens), SETTINGS, on_token=received.append
     )
-    assert received == tokens
+    assert len(received) == len(tokens) and all(received)
+    assert "".join(received) == "Basalt lava [1]."
     assert answer.text == "Basalt lava [1]."
+
+
+def test_streamed_text_has_no_invalid_citations(geo, embedder):
+    tokens = ["Lava erupts [", "1] and fl", "ows [", "7]", ". Ash [1, 8", "]."]
+    received: list[str] = []
+    answer = answer_question(
+        VOLCANO_Q, geo, embedder, StubGenerator(tokens), SETTINGS, on_token=received.append
+    )
+    assert "".join(received) == "Lava erupts [1] and flows. Ash [1]."
+    assert answer.text == "Lava erupts [1] and flows. Ash [1]."
+    assert answer.citations == [Citation(1, "geo.pdf", 1)]
+    assert answer.invalid_citations == [7, 8]
+    assert answer.supported
 
 
 def test_file_filter_passed_through(geo, embedder, tmp_pdf_factory):

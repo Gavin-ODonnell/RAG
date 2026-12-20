@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import psycopg
 
 from pdfrag import store
-from pdfrag.citations import resolve_citations, strip_think
+from pdfrag.citations import CitationFilter, resolve_citations, strip_think
 from pdfrag.config import Settings
 from pdfrag.embed import Embedder
 from pdfrag.llm import Generator
@@ -47,7 +47,9 @@ def answer_question(
     When no chunk reaches ``settings.min_similarity`` the generator is not
     called and the answer is ``NOT_FOUND``. Chunks flagged as prompt injection
     are left out of retrieval unless ``include_flagged`` is set. ``on_token``
-    receives each streamed fragment as it arrives.
+    receives the streamed answer as it arrives, with citation numbers that name
+    no retrieved chunk already removed; ``text`` is the same filtered answer and
+    ``invalid_citations`` lists the numbers that were removed.
     """
     max_injection = None if include_flagged else settings.injection_threshold
     candidates = store.search(
@@ -57,14 +59,23 @@ def answer_question(
     if not hits:
         return Answer(question, NOT_FOUND, [], [], [], not_found=True, supported=False)
 
-    parts: list[str] = []
+    raw: list[str] = []
+    shown: list[str] = []
+    citation_filter = CitationFilter(len(hits))
+
+    def emit(fragment: str) -> None:
+        if fragment:
+            shown.append(fragment)
+            if on_token is not None:
+                on_token(fragment)
+
     for token in generator.stream(build_messages(question, hits)):
-        parts.append(token)
-        if on_token is not None:
-            on_token(token)
-    text = strip_think("".join(parts))
+        raw.append(token)
+        emit(citation_filter.feed(token))
+    emit(citation_filter.flush())
+    text = strip_think("".join(shown))
 
     if text.startswith(NOT_FOUND):
         return Answer(question, text, [], [], hits, not_found=True, supported=False)
-    citations, invalid = resolve_citations(text, hits)
+    citations, invalid = resolve_citations(strip_think("".join(raw)), hits)
     return Answer(question, text, citations, invalid, hits, not_found=False, supported=bool(citations))

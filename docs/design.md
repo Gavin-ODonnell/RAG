@@ -107,9 +107,9 @@ the LLM is not called. By default questions search every ingested PDF.
 ### Prompt and citations
 
 The system prompt restricts the model to the numbered context blocks `[1]..[k]`
-and asks it to cite like `[2]`. After generation, `[n]` markers are parsed; any
-n outside the retrieved set is dropped, and the rest render as
-`file.pdf p.12`. An answer with no valid citation is flagged as unsupported.
+and asks it to cite like `[2]`. As the answer streams, `[n]` markers are
+checked; any n outside the retrieved set is removed from the text shown, and the
+rest render as `file.pdf p.12`. An answer with no valid citation is flagged as unsupported.
 A citation is valid when the cited chunk was retrieved and given to the model;
 whether each sentence is supported is measured by the eval, not enforced at
 runtime.

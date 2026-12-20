@@ -108,6 +108,8 @@ def test_ask_unsupported_answer_warns(geo, monkeypatch, capsys):
     monkeypatch.setattr(factory, "make_generator", lambda settings: StubGenerator(["Lava [9]."]))
     assert cli.main(["ask", VOLCANO_Q]) == 0
     out = capsys.readouterr().out
+    assert out.splitlines()[0] == "Lava."
+    assert "(warning: ignored citations that match no source: [9])" in out
     assert "(warning: answer has no valid citations)" in out
     assert "Sources:" not in out
 

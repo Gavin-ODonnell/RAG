@@ -3,10 +3,14 @@ services:
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: rag
-      POSTGRES_PASSWORD: rag
+      # Local development default. Override with POSTGRES_PASSWORD in .env (and
+      # match it in RAG_DATABASE_URL). It only takes effect when the data volume
+      # is first created.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag}
       POSTGRES_DB: rag
     ports:
-      - "5433:5432"
+      # Loopback only: the database is not reachable from other machines.
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

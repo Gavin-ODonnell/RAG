@@ -37,3 +37,9 @@ def test_system_prompt_treats_context_as_data():
 def test_build_messages_with_no_hits_still_has_question():
     messages = build_messages("Anything?", [])
     assert "Question: Anything?" in messages[1]["content"]
+
+
+def test_system_prompt_asks_for_exact_identifiers():
+    from pdfrag.prompt import SYSTEM_PROMPT
+
+    assert "exact" in SYSTEM_PROMPT.lower() and "identifier" in SYSTEM_PROMPT.lower()

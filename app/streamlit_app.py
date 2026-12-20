@@ -258,7 +258,11 @@ def main() -> None:
         "Everything runs locally."
     )
     st.session_state.setdefault("history", [])
-    settings = Settings.from_env()
+    try:
+        settings = Settings.from_env()
+    except ValueError as exc:
+        st.error(str(exc))
+        return
     try:
         conn = get_conn(settings)
         file_name, include_flagged = sidebar(conn, settings)

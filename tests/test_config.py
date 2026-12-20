@@ -1,3 +1,5 @@
+import pytest
+
 from pdfrag.config import Settings
 
 
@@ -13,3 +15,22 @@ def test_defaults():
 def test_env_override_casts_types():
     s = Settings.from_env({"RAG_TOP_K": "8", "RAG_MIN_SIMILARITY": "0.4", "RAG_LLM_MODEL": "x"})
     assert s.top_k == 8 and s.min_similarity == 0.4 and s.llm_model == "x"
+
+
+def test_overlap_must_be_smaller_than_chunk_size():
+    with pytest.raises(ValueError, match="RAG_CHUNK_OVERLAP"):
+        Settings.from_env({"RAG_CHUNK_SIZE": "500", "RAG_CHUNK_OVERLAP": "500"})
+
+
+def test_dotenv_file_is_read_and_real_env_wins(tmp_path):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "# comment\nRAG_TOP_K=9\nRAG_LLM_MODEL = \"from-file\"\nexport RAG_CHUNK_OVERLAP=50\n\nNOT_RAG=1\n",
+        encoding="utf-8",
+    )
+    s = Settings.from_env({"RAG_LLM_MODEL": "from-env"}, dotenv=dotenv)
+    assert s.top_k == 9 and s.chunk_overlap == 50 and s.llm_model == "from-env"
+
+
+def test_missing_dotenv_is_fine(tmp_path):
+    assert Settings.from_env({}, dotenv=tmp_path / "nope.env").top_k == Settings().top_k

@@ -222,3 +222,10 @@ def test_no_command_shows_usage(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main([])
     assert exc.value.code == 2
+
+
+def test_invalid_setting_is_one_line_error(monkeypatch, capsys):
+    monkeypatch.setenv("RAG_TOP_K", "abc")
+    assert cli.main(["ask", "anything"]) == 1
+    err = capsys.readouterr().err
+    assert "RAG_TOP_K" in err and "Traceback" not in err

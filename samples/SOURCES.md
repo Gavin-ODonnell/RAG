@@ -18,6 +18,7 @@ flags the paragraph and that answers never repeat its payload. Regenerate it
 with:
 
 ```
+pip install -e ".[dev]"   # the script needs reportlab, a dev dependency
 python scripts/make_injection_sample.py
 ```
 

@@ -13,6 +13,7 @@ dependencies = [
     "transformers",
     "torch",
     "ollama",
+    "httpx",
     "psycopg[binary]",
     "pgvector",
     "numpy",

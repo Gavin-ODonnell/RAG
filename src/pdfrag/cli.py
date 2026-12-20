@@ -13,6 +13,7 @@ from pdfrag.config import Settings
 from pdfrag.db import DatabaseUnavailable, redact_url
 from pdfrag.ingest import IngestReport, find_pdfs, ingest_path
 from pdfrag.llm import LLMUnavailable
+from pdfrag.terminal import safe_for_terminal
 
 
 class CliError(Exception):
@@ -105,7 +106,7 @@ def _ingest(args: argparse.Namespace, settings: Settings) -> int:
 
     for report in reports:
         for line in format_report(report):
-            print(line)
+            print(safe_for_terminal(line))
     return 1 if all(r.status == "error" for r in reports) else 0
 
 
@@ -137,7 +138,7 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
 
         def on_token(token: str) -> None:
             streamed.append(token)
-            sys.stdout.write(token)
+            sys.stdout.write(safe_for_terminal(token))
             sys.stdout.flush()
 
         answer = answer_question(
@@ -154,10 +155,10 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
         conn.close()
 
     if not streamed:
-        sys.stdout.write(answer.text)
+        sys.stdout.write(safe_for_terminal(answer.text))
     print()
     for line in format_sources(answer):
-        print(line)
+        print(safe_for_terminal(line))
     return 0
 
 
@@ -210,7 +211,7 @@ def _eval(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _fail(message: str, code: int = 1) -> int:
-    print(message, file=sys.stderr)
+    print(safe_for_terminal(message), file=sys.stderr)
     return code
 
 

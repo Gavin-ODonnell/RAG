@@ -185,9 +185,35 @@ def test_ask_unknown_file_lists_known_files(geo, stubs, capsys):
     assert stubs.calls == 0
 
 
-def test_eval_not_implemented(capsys):
-    assert cli.main(["eval"]) == 2
-    assert "not implemented" in capsys.readouterr().err
+def test_eval_prints_rows_and_table(stubs, monkeypatch, tmp_path, capsys):
+    from pdfrag import evaluate
+    from pdfrag.evaluate import EvalResult, QuestionResult
+
+    seen = {}
+
+    def fake_run_eval(settings, questions_path, samples_dir, embedder, generator, scanner,
+                      **kwargs):
+        seen.update(questions=questions_path, samples=samples_dir)
+        row = QuestionResult("q1", "What?", True, "Answer [1].", False, True, 1.0, True, False,
+                             ["a.pdf p.1"])
+        kwargs["on_result"](row)
+        return EvalResult([row], 1.0, 1.0, 1.0, None, True, True, True)
+
+    monkeypatch.setattr(evaluate, "run_eval", fake_run_eval)
+    (tmp_path / "q.jsonl").write_text("", encoding="utf-8")
+    assert cli.main(["eval", "--questions", str(tmp_path / "q.jsonl"),
+                     "--samples", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert seen == {"questions": tmp_path / "q.jsonl", "samples": tmp_path}
+    assert "q1" in out
+    assert "| hit_rate | 100% |" in out
+
+
+def test_eval_missing_questions_file(stubs, tmp_path, capsys):
+    assert cli.main(["eval", "--questions", str(tmp_path / "nope.jsonl"),
+                     "--samples", str(tmp_path)]) == 1
+    err = capsys.readouterr().err
+    assert "nope.jsonl" in err and "Traceback" not in err
 
 
 def test_no_command_shows_usage(capsys):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import psycopg
 
-from pdfrag import factory, store
+from pdfrag import evaluate, factory, store
 from pdfrag.answer import Answer, answer_question
 from pdfrag.config import Settings
 from pdfrag.db import DatabaseUnavailable, redact_url
@@ -65,7 +65,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     ask.set_defaults(handler=_ask)
 
-    evaluate = commands.add_parser("eval", help="run the evaluation suite")
+    evaluate = commands.add_parser(
+        "eval", help="rebuild the eval schema from the samples and score the question set"
+    )
+    evaluate.add_argument(
+        "--questions", type=Path, default=Path("eval/questions.jsonl"), help="JSON Lines question file"
+    )
+    evaluate.add_argument("--samples", type=Path, default=Path("samples"), help="folder of sample PDFs")
     evaluate.set_defaults(handler=_eval)
     return parser
 
@@ -161,8 +167,35 @@ def format_sources(answer: Answer) -> list[str]:
 
 
 def _eval(args: argparse.Namespace, settings: Settings) -> int:
-    print("rag eval: not implemented yet", file=sys.stderr)
-    return 2
+    if not args.questions.is_file():
+        raise CliError(f"No such question file: {args.questions}")
+    if not args.samples.is_dir():
+        raise CliError(f"No such samples folder: {args.samples}")
+
+    print(
+        f"model={settings.llm_model} chunk_size={settings.chunk_size}"
+        f" chunk_overlap={settings.chunk_overlap} top_k={settings.top_k}"
+        f" min_similarity={settings.min_similarity}"
+        f" injection_threshold={settings.injection_threshold}"
+    )
+    embedder = factory.make_embedder(settings)
+    generator = factory.make_generator(settings)
+    scanner = factory.make_scanner(settings)
+    try:
+        result = evaluate.run_eval(
+            settings,
+            args.questions,
+            args.samples,
+            embedder,
+            generator,
+            scanner,
+            on_result=lambda row: print(evaluate.format_row(row), flush=True),
+        )
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    print()
+    print(evaluate.format_table(result))
+    return 0
 
 
 def _fail(message: str, code: int = 1) -> int:

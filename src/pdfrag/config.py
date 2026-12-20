@@ -21,7 +21,7 @@ class Settings:
     min_similarity: float = 0.5
     injection_threshold: float = 0.9
     chunk_size: int = 1500
-    chunk_overlap: int = 225
+    chunk_overlap: int = 100
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":

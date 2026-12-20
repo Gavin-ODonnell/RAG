@@ -194,7 +194,3 @@ def test_no_command_shows_usage(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main([])
     assert exc.value.code == 2
-
-
-def test_make_scanner_returns_none_by_default():
-    assert factory.make_scanner(Settings.from_env({})) is None

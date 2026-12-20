@@ -10,6 +10,7 @@ from pdfrag import db
 from pdfrag.config import Settings
 from pdfrag.embed import BgeEmbedder, Embedder
 from pdfrag.ingest import InjectionScanner
+from pdfrag.injection import DebertaScanner
 from pdfrag.llm import Generator, OllamaGenerator
 
 
@@ -22,7 +23,7 @@ def make_generator(settings: Settings) -> Generator:
 
 
 def make_scanner(settings: Settings) -> InjectionScanner | None:
-    return None
+    return DebertaScanner(settings.injection_model)
 
 
 def open_db(settings: Settings, schema: str | None = None) -> psycopg.Connection:

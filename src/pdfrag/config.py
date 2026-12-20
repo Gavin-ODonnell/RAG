@@ -18,7 +18,7 @@ class Settings:
     embed_device: str = "cpu"
     injection_model: str = "protectai/deberta-v3-base-prompt-injection-v2"
     top_k: int = 5
-    min_similarity: float = 0.5
+    min_similarity: float = 0.6
     injection_threshold: float = 0.9
     chunk_size: int = 1500
     chunk_overlap: int = 100

@@ -33,3 +33,17 @@ class StubEmbedder:
 
     def embed_query(self, text: str) -> np.ndarray:
         return self._embed(text)
+
+
+class StubGenerator:
+    """Yields a fixed list of tokens; records every message list it is given."""
+
+    def __init__(self, tokens: list[str]):
+        self.tokens = list(tokens)
+        self.messages: list[list[dict[str, str]]] = []
+        self.calls = 0
+
+    def stream(self, messages: list[dict[str, str]]):
+        self.calls += 1
+        self.messages.append(messages)
+        yield from self.tokens

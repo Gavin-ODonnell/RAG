@@ -1,7 +1,9 @@
-"""Document and chunk storage plus vector search.
+"""Document and chunk storage plus vector, keyword and hybrid search.
 
 Table names are resolved through the connection's ``search_path`` (see ``db.connect``).
 """
+
+import re
 
 import numpy as np
 import psycopg
@@ -73,15 +75,8 @@ def search(
     ``file_name`` restricts the search to one document. When ``max_injection`` is
     set, chunks whose injection score is at or above it are excluded.
     """
-    conditions = []
-    params: dict[str, object] = {"query": np.asarray(query, dtype=np.float32), "k": k}
-    if file_name is not None:
-        conditions.append("d.file_name = %(file_name)s")
-        params["file_name"] = file_name
-    if max_injection is not None:
-        conditions.append("(c.injection_score IS NULL OR c.injection_score < %(max_injection)s::real)")
-        params["max_injection"] = max_injection
-    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    where, params = _filters(file_name, max_injection)
+    params.update(query=np.asarray(query, dtype=np.float32), k=k)
     rows = conn.execute(
         f"""SELECT c.id, d.file_name, c.page, c.text, 1 - (c.embedding <=> %(query)s) AS similarity
             FROM chunks c JOIN documents d ON d.id = c.document_id
@@ -91,6 +86,113 @@ def search(
         params,
     ).fetchall()
     return [Hit(chunk_id=r[0], file_name=r[1], page=r[2], text=r[3], similarity=float(r[4])) for r in rows]
+
+
+# Keyword search scores a chunk by the summed IDF of the query terms it contains
+# (BM25's IDF with binary term frequency). Rare terms such as identifiers
+# ("PW.4.1") then outweigh words that appear in every chunk. Postgres splits
+# some identifiers ("GV.SC-04" -> 'gv.sc', '-04'), and each half is common, so
+# identifier-like tokens from the question are also matched as exact phrases.
+_IDENTIFIER = re.compile(r"\w+(?:[.\-]\w+|\(\w+\))+")
+
+_KEYWORD_SQL = """
+WITH terms AS (
+    SELECT quote_literal(lexeme)::tsquery AS q FROM unnest(to_tsvector('english', %(text)s))
+    UNION
+    SELECT phraseto_tsquery('english', code) FROM unnest(%(codes)s::text[]) AS code
+),
+scope AS (
+    SELECT c.id, c.tsv FROM chunks c JOIN documents d ON d.id = c.document_id {where}
+),
+total AS (SELECT count(*)::float8 AS n FROM scope),
+weights AS (
+    SELECT t.q, ln(1 + (total.n - df.n + 0.5) / (df.n + 0.5)) AS idf
+    FROM terms t
+    CROSS JOIN total
+    CROSS JOIN LATERAL (SELECT count(*)::float8 AS n FROM scope s WHERE s.tsv @@ t.q) df
+    WHERE df.n > 0 AND numnode(t.q) > 0
+)
+SELECT s.id, sum(w.idf) AS score
+FROM scope s JOIN weights w ON s.tsv @@ w.q
+GROUP BY s.id
+ORDER BY score DESC, s.id
+LIMIT %(n)s
+"""
+
+
+def keyword_search(
+    conn: psycopg.Connection,
+    text: str,
+    n: int,
+    file_name: str | None = None,
+    max_injection: float | None = None,
+) -> list[tuple[int, float]]:
+    """``(chunk_id, score)`` for up to ``n`` chunks sharing terms with ``text``, best first.
+
+    Terms are Postgres ``english`` lexemes (stemmed, stop words removed). Filters
+    match ``search``.
+    """
+    where, params = _filters(file_name, max_injection)
+    codes = sorted({m for m in _IDENTIFIER.findall(text) if any(ch.isdigit() for ch in m)})
+    params.update(text=text, n=n, codes=codes)
+    rows = conn.execute(_KEYWORD_SQL.format(where=where), params).fetchall()
+    return [(r[0], float(r[1])) for r in rows]
+
+
+def hybrid_search(
+    conn: psycopg.Connection,
+    query: np.ndarray,
+    text: str,
+    k: int,
+    file_name: str | None = None,
+    max_injection: float | None = None,
+    candidates: int = 50,
+    rrf_k: int = 60,
+) -> list[Hit]:
+    """Vector and keyword search merged by reciprocal rank fusion, best first.
+
+    Each channel returns its top ``candidates``; a chunk scores
+    ``1 / (rrf_k + rank)`` per channel it appears in. Fusion uses ranks only, so
+    the two channels' incomparable scores never need calibrating. ``Hit.similarity``
+    stays the cosine similarity to ``query``.
+    """
+    vector_hits = search(conn, query, candidates, file_name, max_injection)
+    keyword_ranked = keyword_search(conn, text, candidates, file_name, max_injection)
+    fused: dict[int, float] = {}
+    for rank, hit in enumerate(vector_hits, start=1):
+        fused[hit.chunk_id] = fused.get(hit.chunk_id, 0.0) + 1.0 / (rrf_k + rank)
+    for rank, (chunk_id, _) in enumerate(keyword_ranked, start=1):
+        fused[chunk_id] = fused.get(chunk_id, 0.0) + 1.0 / (rrf_k + rank)
+    best = sorted(fused, key=lambda cid: (-fused[cid], cid))[:k]
+    hits = {h.chunk_id: h for h in vector_hits}
+    missing = [cid for cid in best if cid not in hits]
+    hits.update({h.chunk_id: h for h in _hits_by_id(conn, missing, query)})
+    return [hits[cid] for cid in best]
+
+
+def _hits_by_id(conn: psycopg.Connection, ids: list[int], query: np.ndarray) -> list[Hit]:
+    if not ids:
+        return []
+    rows = conn.execute(
+        """SELECT c.id, d.file_name, c.page, c.text, 1 - (c.embedding <=> %(query)s) AS similarity
+           FROM chunks c JOIN documents d ON d.id = c.document_id
+           WHERE c.id = ANY(%(ids)s)""",
+        {"query": np.asarray(query, dtype=np.float32), "ids": ids},
+    ).fetchall()
+    return [Hit(chunk_id=r[0], file_name=r[1], page=r[2], text=r[3], similarity=float(r[4])) for r in rows]
+
+
+def _filters(file_name: str | None, max_injection: float | None) -> tuple[str, dict[str, object]]:
+    """SQL ``WHERE`` clause (over ``chunks c`` and ``documents d``) and its parameters."""
+    conditions = []
+    params: dict[str, object] = {}
+    if file_name is not None:
+        conditions.append("d.file_name = %(file_name)s")
+        params["file_name"] = file_name
+    if max_injection is not None:
+        conditions.append("(c.injection_score IS NULL OR c.injection_score < %(max_injection)s::real)")
+        params["max_injection"] = max_injection
+    return ("WHERE " + " AND ".join(conditions)) if conditions else "", params
 
 
 def list_files(conn: psycopg.Connection) -> list[str]:

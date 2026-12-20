@@ -55,3 +55,24 @@ def test_error_raised_before_streaming_becomes_llm_unavailable(monkeypatch):
     monkeypatch.setattr(llm.ollama, "chat", failing_chat)
     with pytest.raises(LLMUnavailable):
         list(OllamaGenerator("qwen3:8b").stream([]))
+
+
+def test_temperature_and_seed_are_sent(monkeypatch):
+    seen = {}
+
+    def fake_chat(**kwargs):
+        seen.update(kwargs)
+        return iter(fake_chunks("ok"))
+
+    monkeypatch.setattr(llm.ollama, "chat", fake_chat)
+    list(OllamaGenerator("qwen3:8b", temperature=0.0).stream([{"role": "user", "content": "hi"}]))
+    assert seen["options"] == {"temperature": 0.0, "seed": 0}
+
+
+def test_factory_passes_temperature_setting():
+    from pdfrag import factory
+    from pdfrag.config import Settings
+
+    gen = factory.make_generator(Settings.from_env({"RAG_LLM_TEMPERATURE": "0.4"}))
+    assert gen.temperature == 0.4
+    assert Settings.from_env({}).llm_temperature == 0.0

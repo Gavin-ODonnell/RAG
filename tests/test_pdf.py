@@ -36,3 +36,32 @@ def test_extract_blank_page_returns_empty_text(tmp_pdf_factory):
     pages = extract_pages(path)
     assert len(pages) == 2
     assert pages[1].text == ""
+
+
+def _pages(texts):
+    from pdfrag.models import Page
+
+    return [Page("doc.pdf", i + 1, t) for i, t in enumerate(texts)]
+
+
+def test_strip_repeated_lines_removes_headers_and_page_numbers():
+    from pdfrag.pdf import strip_repeated_lines
+
+    pages = _pages(
+        [f"ACME REPORT 2024\nThis report is free at example.org\n{n}\nUnique body text {n}." for n in ("iv", "v", "1", "2")]
+    )
+    out = strip_repeated_lines(pages)
+    for page in out:
+        assert "ACME REPORT" not in page.text and "example.org" not in page.text
+        assert page.text.strip().startswith("Unique body text")
+        assert page.text.strip().splitlines() == [page.text.strip()]  # page number line gone
+
+
+def test_strip_repeated_lines_keeps_short_documents_and_unique_lines():
+    from pdfrag.pdf import strip_repeated_lines
+
+    two = _pages(["Header\nbody one", "Header\nbody two"])
+    assert strip_repeated_lines(two) == two
+    pages = _pages(["Header\nalpha", "Header\nbeta", "Header\ngamma", "other\ndelta"])
+    out = strip_repeated_lines(pages)
+    assert [p.text.strip() for p in out] == ["alpha", "beta", "gamma", "other\ndelta"]

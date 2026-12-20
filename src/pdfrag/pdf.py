@@ -48,3 +48,39 @@ def extract_pages(path: Path) -> list[Page]:
         raise
     except Exception as exc:  # malformed structures surface as assorted errors in pypdf
         raise PdfReadError(f"cannot read PDF: {exc}") from exc
+
+
+_ROMAN = re.compile(r"[ivxlcdm]+", re.IGNORECASE)
+
+
+def strip_repeated_lines(pages: list[Page], min_pages: int = 3, min_share: float = 0.5) -> list[Page]:
+    """Remove running headers, footers and page numbers.
+
+    A line counts as boilerplate when, with digit runs and bare roman numerals
+    normalized (so "Page 4" matches "Page 5"), it appears on at least
+    ``min_pages`` pages and at least ``min_share`` of all pages. Documents with
+    fewer than ``min_pages`` pages are returned unchanged.
+    """
+    if len(pages) < min_pages:
+        return pages
+    counts: dict[str, int] = {}
+    for page in pages:
+        for key in {_line_key(line) for line in page.text.splitlines() if line.strip()}:
+            counts[key] = counts.get(key, 0) + 1
+    needed = max(min_pages, min_share * len(pages))
+    boilerplate = {key for key, n in counts.items() if n >= needed}
+    if not boilerplate:
+        return pages
+    cleaned = []
+    for page in pages:
+        kept = [line for line in page.text.splitlines() if not line.strip() or _line_key(line) not in boilerplate]
+        text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+        cleaned.append(Page(page.file_name, page.page, text))
+    return cleaned
+
+
+def _line_key(line: str) -> str:
+    line = " ".join(line.split())
+    if _ROMAN.fullmatch(line):
+        return "#"
+    return re.sub(r"\d+", "#", line)

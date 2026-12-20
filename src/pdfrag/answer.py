@@ -44,19 +44,23 @@ def answer_question(
 ) -> Answer:
     """Answer ``question`` from the ingested documents.
 
-    When no chunk reaches ``settings.min_similarity`` the generator is not
-    called and the answer is ``NOT_FOUND``. Chunks flagged as prompt injection
+    Retrieval is hybrid (vector + keyword, fused by rank) unless
+    ``settings.retrieval`` is ``"vector"``. When the best retrieved chunk's
+    cosine similarity is below ``settings.min_similarity`` nothing relevant was
+    found: the generator is not called and the answer is ``NOT_FOUND``.
+    Otherwise all ``top_k`` retrieved chunks are given to the model. Chunks flagged as prompt injection
     are left out of retrieval unless ``include_flagged`` is set. ``on_token``
     receives the streamed answer as it arrives, with citation numbers that name
     no retrieved chunk already removed; ``text`` is the same filtered answer and
     ``invalid_citations`` lists the numbers that were removed.
     """
     max_injection = None if include_flagged else settings.injection_threshold
-    candidates = store.search(
-        conn, embedder.embed_query(question), settings.top_k, file_name, max_injection
-    )
-    hits = [h for h in candidates if h.similarity >= settings.min_similarity]
-    if not hits:
+    query = embedder.embed_query(question)
+    if settings.retrieval == "hybrid":
+        hits = store.hybrid_search(conn, query, question, settings.top_k, file_name, max_injection)
+    else:
+        hits = store.search(conn, query, settings.top_k, file_name, max_injection)
+    if not hits or max(h.similarity for h in hits) < settings.min_similarity:
         return Answer(question, NOT_FOUND, [], [], [], not_found=True, supported=False)
 
     raw: list[str] = []
@@ -75,7 +79,10 @@ def answer_question(
     emit(citation_filter.flush())
     text = strip_think("".join(shown))
 
-    if text.startswith(NOT_FOUND):
-        return Answer(question, text, [], [], hits, not_found=True, supported=False)
     citations, invalid = resolve_citations(strip_think("".join(raw)), hits)
+    # The model sometimes explains before refusing ("The context does not say ...
+    # Not found in the documents."). A reply that says it and cites nothing is a
+    # refusal; a cited answer that merely mentions it is still an answer.
+    if text.startswith(NOT_FOUND) or (NOT_FOUND.lower() in text.lower() and not citations):
+        return Answer(question, text, [], [], hits, not_found=True, supported=False)
     return Answer(question, text, citations, invalid, hits, not_found=False, supported=bool(citations))

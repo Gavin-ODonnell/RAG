@@ -19,7 +19,7 @@ def make_embedder(settings: Settings) -> Embedder:
 
 
 def make_generator(settings: Settings) -> Generator:
-    return OllamaGenerator(settings.llm_model)
+    return OllamaGenerator(settings.llm_model, settings.llm_temperature)
 
 
 def make_scanner(settings: Settings) -> InjectionScanner | None:

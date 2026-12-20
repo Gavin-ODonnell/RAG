@@ -91,6 +91,13 @@ def init_schema(conn: psycopg.Connection, schema: str, dim: int = 384) -> None:
             "CREATE INDEX IF NOT EXISTS chunks_embedding_idx ON {}.chunks "
             "USING hnsw (embedding public.vector_cosine_ops)"
         ).format(s),
+        # Full-text column for keyword search; ADD ... IF NOT EXISTS also upgrades
+        # tables created before it existed (a stored generated column backfills).
+        sql.SQL(
+            "ALTER TABLE {}.chunks ADD COLUMN IF NOT EXISTS tsv tsvector "
+            "GENERATED ALWAYS AS (to_tsvector('english', text)) STORED"
+        ).format(s),
+        sql.SQL("CREATE INDEX IF NOT EXISTS chunks_tsv_idx ON {}.chunks USING gin (tsv)").format(s),
     ]
     with conn.transaction():
         for statement in statements:

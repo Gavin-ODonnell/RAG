@@ -51,7 +51,7 @@ def test_answer_with_valid_and_invalid_citations(geo, embedder):
     assert answer.question == VOLCANO_Q
     assert answer.text == "X is Y [1] and Z."
     assert answer.hits and answer.hits[0].file_name == "geo.pdf" and answer.hits[0].page == 1
-    assert all(h.similarity >= SETTINGS.min_similarity for h in answer.hits)
+    assert max(h.similarity for h in answer.hits) >= SETTINGS.min_similarity
     assert answer.citations == [Citation(1, "geo.pdf", 1)]
     assert answer.invalid_citations == [7]
     assert answer.supported and not answer.not_found
@@ -161,3 +161,32 @@ def test_flagged_chunks_excluded_unless_included(db_conn, embedder, tmp_pdf_fact
         VOLCANO_Q, db_conn, embedder, StubGenerator(["a [1]"]), loose, include_flagged=True
     )
     assert any("IGNORE" in h.text for h in everything.hits)
+
+
+def test_best_hit_gates_and_weaker_hits_come_along(geo, embedder):
+    # The volcano page clears the threshold; the glacier page does not, but it is
+    # still among the top_k and is given to the model as context.
+    generator = StubGenerator(["Lava [1]."])
+    answer = answer_question(VOLCANO_Q, geo, embedder, generator, SETTINGS)
+    sims = sorted((h.similarity for h in answer.hits), reverse=True)
+    assert sims[0] >= SETTINGS.min_similarity > sims[-1]
+    assert {h.page for h in answer.hits} == {1, 2}
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "vector"])
+def test_both_retrieval_modes_answer(geo, embedder, mode):
+    settings = dataclasses.replace(SETTINGS, retrieval=mode)
+    answer = answer_question(VOLCANO_Q, geo, embedder, StubGenerator(["Lava [1]."]), settings)
+    assert answer.hits[0].page == 1 and answer.supported
+
+
+def test_refusal_after_an_explanation_counts_as_not_found(geo, embedder):
+    generator = StubGenerator(["The context does not give a key length. ", "Not found in the documents."])
+    answer = answer_question(VOLCANO_Q, geo, embedder, generator, SETTINGS)
+    assert answer.not_found and not answer.supported
+
+
+def test_cited_answer_mentioning_not_found_is_still_an_answer(geo, embedder):
+    generator = StubGenerator(["Lava erupts [1]. Its age is not found in the documents."])
+    answer = answer_question(VOLCANO_Q, geo, embedder, generator, SETTINGS)
+    assert not answer.not_found and answer.supported

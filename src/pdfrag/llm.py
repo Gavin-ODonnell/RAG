@@ -24,15 +24,27 @@ class LLMUnavailable(Exception):
 
 
 class OllamaGenerator:
-    """``Generator`` backed by ``ollama.chat`` with thinking mode off."""
+    """``Generator`` backed by ``ollama.chat`` with thinking mode off.
 
-    def __init__(self, model: str):
+    ``temperature`` defaults to 0 with a fixed seed, so the same question over the
+    same context gets the same answer: grounded answers gain nothing from
+    sampling, and evaluation runs stay comparable.
+    """
+
+    def __init__(self, model: str, temperature: float = 0.0):
         self.model = model
+        self.temperature = temperature
 
     def stream(self, messages: list[dict[str, str]]) -> Iterator[str]:
         # The request is sent lazily, so errors can surface on the first iteration.
         try:
-            for chunk in ollama.chat(model=self.model, messages=messages, stream=True, think=False):
+            for chunk in ollama.chat(
+                model=self.model,
+                messages=messages,
+                stream=True,
+                think=False,
+                options={"temperature": self.temperature, "seed": 0},
+            ):
                 content = chunk.message.content
                 if content:
                     yield content

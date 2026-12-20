@@ -15,7 +15,7 @@ from pdfrag import store
 from pdfrag.chunking import chunk_pages
 from pdfrag.config import Settings
 from pdfrag.embed import Embedder
-from pdfrag.pdf import extract_pages
+from pdfrag.pdf import extract_pages, strip_repeated_lines
 
 EMPTY_MESSAGE = "no extractable text (scanned PDF?)"
 UNCHANGED_MESSAGE = "unchanged"
@@ -109,6 +109,8 @@ def _ingest_one(
         return IngestReport(name, "skipped", message=message)
     pages = extract_pages(path)
 
+    if settings.strip_boilerplate:
+        pages = strip_repeated_lines(pages)
     chunks = chunk_pages(pages, settings.chunk_size, settings.chunk_overlap)
     if not chunks:
         return IngestReport(name, "empty", message=EMPTY_MESSAGE)

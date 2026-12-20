@@ -132,3 +132,67 @@ def test_search_excludes_score_equal_to_threshold(db_conn):
     add(db_conn, "a.pdf", "h1", ["safe", "edge"], [0, 1], scores=[0.1, 0.9])
     hits = store.search(db_conn, one_hot(1), k=5, max_injection=0.9)
     assert [h.text for h in hits] == ["safe"]
+
+
+def blend(i: int, j: int, wi: float) -> np.ndarray:
+    v = np.zeros(DIM, dtype=np.float32)
+    v[i], v[j] = wi, (1 - wi * wi) ** 0.5
+    return v
+
+
+COMMON = [
+    "The framework describes outcomes for managing cybersecurity risk.",
+    "Each outcome in the framework is a cybersecurity result.",
+    "Organizations use the framework to manage cybersecurity risk.",
+]
+
+
+def test_keyword_search_weights_rare_terms_by_idf(db_conn):
+    # Words in most chunks carry little weight; the identifier in one chunk carries a lot,
+    # so the chunk with only the identifier beats chunks matching three common words.
+    filler = [f"Section {i}: the framework describes outcomes for cybersecurity risk." for i in range(12)]
+    texts = filler + ["ZX.9-42: Suppliers are known and prioritized by criticality."]
+    add(db_conn, "a.pdf", "h1", texts, list(range(len(texts))))
+    ranked = store.keyword_search(db_conn, "What outcome does framework subcategory ZX.9-42 describe?", n=10)
+    ids_to_text = {h.chunk_id: h.text for h in store.search(db_conn, one_hot(0), k=10)}
+    assert ids_to_text[ranked[0][0]].startswith("ZX.9-42")
+    assert [score for _, score in ranked] == sorted((score for _, score in ranked), reverse=True)
+
+
+def test_keyword_search_no_terms_returns_empty(db_conn):
+    add(db_conn, "a.pdf", "h1", COMMON, [0, 1, 2])
+    assert store.keyword_search(db_conn, "the of and?", n=10) == []
+    assert store.keyword_search(db_conn, "photosynthesis", n=10) == []
+
+
+def test_hybrid_search_lifts_exact_identifier_match(db_conn):
+    # Vector-wise the identifier chunk is only third; its rare keyword lifts it to first.
+    texts = COMMON + ["ZX.9-42: Suppliers are known and prioritized by criticality."]
+    add(db_conn, "a.pdf", "h1", texts, [0, 1, 2, 3])
+    query = blend(0, 3, 0.8)  # closest to chunk 0, then chunk 3
+    question = "What does subcategory ZX.9-42 say?"
+    assert store.search(db_conn, query, k=1)[0].text == COMMON[0]
+    hits = store.hybrid_search(db_conn, query, question, k=2)
+    assert hits[0].text.startswith("ZX.9-42")
+    assert hits[0].similarity == pytest.approx(0.6, abs=1e-3)  # cosine similarity, not the fused score
+
+
+def test_hybrid_search_applies_filters(db_conn):
+    add(db_conn, "a.pdf", "h1", ["ZX.9-42 is here."], [0], scores=[0.99])
+    add(db_conn, "b.pdf", "h2", ["ZX.9-42 is also here."], [1], scores=[0.01])
+    hits = store.hybrid_search(db_conn, one_hot(0), "ZX.9-42", k=5, max_injection=0.9)
+    assert [h.file_name for h in hits] == ["b.pdf"]
+    hits = store.hybrid_search(db_conn, one_hot(0), "ZX.9-42", k=5, file_name="a.pdf")
+    assert [h.file_name for h in hits] == ["a.pdf"]
+
+
+def test_keyword_search_matches_split_identifiers_as_phrases(db_conn):
+    # 'zz.qq' and '-04' each appear in many chunks; only one has them adjacent.
+    filler = [f"ZZ.QQ-0{i} and item -04 of list {i} cover suppliers." for i in range(1, 4)]
+    filler += [f"Other ZZ.QQ entries -04 notes {i}." for i in range(6)]
+    target = "ZZ.QQ-04: Suppliers are known and prioritized by criticality."
+    texts = filler + [target]
+    add(db_conn, "a.pdf", "h1", texts, list(range(len(texts))))
+    ranked = store.keyword_search(db_conn, "What does ZZ.QQ-04 describe?", n=3)
+    by_id = {h.chunk_id: h.text for h in store.search(db_conn, one_hot(0), k=len(texts))}
+    assert by_id[ranked[0][0]] == target

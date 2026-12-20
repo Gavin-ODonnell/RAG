@@ -34,3 +34,13 @@ def test_dotenv_file_is_read_and_real_env_wins(tmp_path):
 
 def test_missing_dotenv_is_fine(tmp_path):
     assert Settings.from_env({}, dotenv=tmp_path / "nope.env").top_k == Settings().top_k
+
+
+def test_bool_and_retrieval_settings():
+    s = Settings.from_env({"RAG_STRIP_BOILERPLATE": "false", "RAG_RETRIEVAL": "vector"})
+    assert s.strip_boilerplate is False and s.retrieval == "vector"
+    assert Settings.from_env({}).retrieval == "hybrid" and Settings.from_env({}).strip_boilerplate is True
+    with pytest.raises(ValueError, match="RAG_STRIP_BOILERPLATE"):
+        Settings.from_env({"RAG_STRIP_BOILERPLATE": "maybe"})
+    with pytest.raises(ValueError, match="RAG_RETRIEVAL"):
+        Settings.from_env({"RAG_RETRIEVAL": "magic"})

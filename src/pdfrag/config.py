@@ -9,6 +9,9 @@ from pathlib import Path
 
 ENV_PREFIX = "RAG_"
 DOTENV = Path(".env")
+RETRIEVAL_MODES = ("hybrid", "vector")
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
 
 
 @dataclass(frozen=True)
@@ -16,6 +19,7 @@ class Settings:
     database_url: str = "postgresql://rag:rag@localhost:5433/rag"
     db_schema: str = "public"
     llm_model: str = "qwen3:8b"
+    llm_temperature: float = 0.0
     embed_model: str = "BAAI/bge-small-en-v1.5"
     embed_device: str = "cpu"
     injection_model: str = "protectai/deberta-v3-base-prompt-injection-v2"
@@ -25,6 +29,8 @@ class Settings:
     chunk_size: int = 1500
     chunk_overlap: int = 100
     upload_dir: str = "data/uploads"
+    retrieval: str = "hybrid"
+    strip_boilerplate: bool = True
 
     def __post_init__(self) -> None:
         if self.chunk_size < 1:
@@ -33,6 +39,10 @@ class Settings:
             raise ValueError(
                 f"{ENV_PREFIX}CHUNK_OVERLAP must be at least 0 and smaller than"
                 f" {ENV_PREFIX}CHUNK_SIZE ({self.chunk_size}), got {self.chunk_overlap}"
+            )
+        if self.retrieval not in RETRIEVAL_MODES:
+            raise ValueError(
+                f"{ENV_PREFIX}RETRIEVAL must be one of {', '.join(RETRIEVAL_MODES)}, got {self.retrieval!r}"
             )
         if self.top_k < 1:
             raise ValueError(f"{ENV_PREFIX}TOP_K must be at least 1, got {self.top_k}")
@@ -59,7 +69,7 @@ class Settings:
             if raw is None:
                 continue
             try:
-                values[field.name] = types[field.name](raw)
+                values[field.name] = _cast(types[field.name], raw)
             except ValueError as exc:
                 raise ValueError(
                     f"Invalid value for {ENV_PREFIX}{field.name.upper()}: {raw!r}"
@@ -89,3 +99,14 @@ def read_dotenv(path: Path) -> dict[str, str]:
             value = value[1:-1]
         values[key] = value
     return values
+
+
+def _cast(kind: type, raw: str) -> object:
+    if kind is bool:
+        word = raw.strip().lower()
+        if word in _TRUE:
+            return True
+        if word in _FALSE:
+            return False
+        raise ValueError(raw)
+    return kind(raw)

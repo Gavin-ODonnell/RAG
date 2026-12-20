@@ -1,0 +1,8 @@
+[server]
+# Serve on this machine only. The app has no login, so anyone who can reach it
+# can upload files and read answers from every ingested document.
+address = "127.0.0.1"
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false

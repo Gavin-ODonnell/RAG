@@ -78,8 +78,21 @@ end up in the prompt (indirect prompt injection). At ingest every chunk is
 scored with the deberta classifier and the score is stored. Chunks over a
 threshold are excluded from retrieval by default and listed in the ingest
 report; a flag includes them. The threshold is configurable because the
-classifier can flag ordinary instruction-like text (e.g. manuals). Built after
-the core pipeline works.
+classifier can flag ordinary instruction-like text (e.g. manuals).
+
+The classifier reads at most 512 tokens, and surrounding prose dilutes its
+score, so a chunk is scored in overlapping 256-token windows (64-token
+overlap) and keeps its highest window score. Scoring a chunk as one window
+would let an attack hide behind enough ordinary text.
+
+### Output handling
+
+Model output can carry text from a hostile PDF, so it is never rendered with
+formatting. The CLI strips C0/C1 control characters (keeping newlines and
+tabs) from everything it prints. The web app backslash-escapes every Markdown
+control character, so no link, image or HTML in an answer is ever rendered;
+an image link could otherwise send document text to another server when the
+browser loads it. Postgres and the web app listen on `127.0.0.1` only.
 
 ### Vector store: Postgres + pgvector
 

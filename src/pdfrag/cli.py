@@ -205,6 +205,7 @@ def _eval(args: argparse.Namespace, settings: Settings) -> int:
             generator,
             scanner,
             on_result=lambda row: print(evaluate.format_row(row), flush=True),
+            judge=generator,
         )
     except ValueError as exc:
         raise CliError(str(exc)) from exc

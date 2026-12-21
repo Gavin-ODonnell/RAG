@@ -3,7 +3,8 @@ import pytest
 
 from tests.stubs import StubEmbedder
 
-BGE = "BAAI/bge-small-en-v1.5"
+BGE = "BAAI/bge-base-en-v1.5"
+DIM = 768
 
 
 def model_cached(repo_id: str) -> bool:
@@ -28,12 +29,12 @@ def bge():
 @requires_bge
 def test_bge_shapes_and_norm(bge):
     vectors = bge.embed_documents(["The cat sat on the mat.", "Rivers flow to the sea."])
-    assert bge.dim == 384
-    assert vectors.shape == (2, 384)
+    assert bge.dim == DIM
+    assert vectors.shape == (2, DIM)
     assert vectors.dtype == np.float32
     assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=1e-4)
     query = bge.embed_query("Where do rivers go?")
-    assert query.shape == (384,)
+    assert query.shape == (DIM,)
     assert query.dtype == np.float32
     assert np.linalg.norm(query) == pytest.approx(1.0, abs=1e-4)
 
@@ -55,7 +56,7 @@ def test_bge_query_closer_to_relevant_doc(bge):
 @pytest.mark.models
 @requires_bge
 def test_bge_empty_input(bge):
-    assert bge.embed_documents([]).shape == (0, 384)
+    assert bge.embed_documents([]).shape == (0, DIM)
 
 
 def test_bge_applies_query_prefix_only_to_queries(monkeypatch):

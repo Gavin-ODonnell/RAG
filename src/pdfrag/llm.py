@@ -28,12 +28,16 @@ class OllamaGenerator:
 
     ``temperature`` defaults to 0 with a fixed seed, so the same question over the
     same context gets the same answer: grounded answers gain nothing from
-    sampling, and evaluation runs stay comparable.
+    sampling, and evaluation runs stay comparable. ``context`` is the context
+    window in tokens, set explicitly because Ollama's default can be smaller
+    than a prompt of several full pages, and Ollama cuts an over-long prompt
+    without an error.
     """
 
-    def __init__(self, model: str, temperature: float = 0.0):
+    def __init__(self, model: str, temperature: float = 0.0, context: int = 16384):
         self.model = model
         self.temperature = temperature
+        self.context = context
 
     def stream(self, messages: list[dict[str, str]]) -> Iterator[str]:
         # The request is sent lazily, so errors can surface on the first iteration.
@@ -43,7 +47,7 @@ class OllamaGenerator:
                 messages=messages,
                 stream=True,
                 think=False,
-                options={"temperature": self.temperature, "seed": 0},
+                options={"temperature": self.temperature, "seed": 0, "num_ctx": self.context},
             ):
                 content = chunk.message.content
                 if content:

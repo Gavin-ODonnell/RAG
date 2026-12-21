@@ -21,11 +21,12 @@ class Settings:
     db_schema: str = "public"
     llm_model: str = "qwen3:8b"
     llm_temperature: float = 0.0
-    embed_model: str = "BAAI/bge-small-en-v1.5"
+    llm_context: int = 16384
+    embed_model: str = "BAAI/bge-base-en-v1.5"
     embed_device: str = "cpu"
     injection_model: str = "protectai/deberta-v3-base-prompt-injection-v2"
-    top_k: int = 5
-    min_similarity: float = 0.6
+    top_k: int = 8
+    min_similarity: float = 0.5
     injection_threshold: float = 0.9
     chunk_size: int = 1500
     chunk_overlap: int = 100

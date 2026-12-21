@@ -43,3 +43,8 @@ def test_system_prompt_asks_for_exact_identifiers():
     from pdfrag.prompt import SYSTEM_PROMPT
 
     assert "exact" in SYSTEM_PROMPT.lower() and "identifier" in SYSTEM_PROMPT.lower()
+
+
+def test_system_prompt_refuses_when_only_related_material_is_present():
+    system = build_messages("q", HITS)[0]["content"].lower()
+    assert "specific" in system and "infer" in system and "outside knowledge" in system

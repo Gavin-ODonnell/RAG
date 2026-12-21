@@ -17,7 +17,8 @@ PDF -> text per page -> strip headers/footers -> chunks (with file + page)
 
 QUERY
 question -> vector search (pgvector) + keyword search (Postgres full text)
-         -> fuse rankings (RRF) -> top-k chunks -> numbered context in prompt
+         -> fuse rankings (RRF), identifier matches first -> top-k chunks
+         -> each chunk's whole page as numbered context in prompt
          -> qwen3:8b writes answer citing [n] -> map [n] to file + page
 ```
 
@@ -137,70 +138,98 @@ line naming the service and the fix, for example
 
 ## Evaluation results
 
-There are two question sets. [`eval/questions.jsonl`](eval/questions.jsonl)
-(21 questions) was used while building and tuning, so its scores are
-optimistic. [`eval/holdout.jsonl`](eval/holdout.jsonl) (24 questions) was
-written afterwards from the PDFs alone, without access to the retrieval
-system, to check how the tuned system does on questions it was not tuned on.
+Three question sets over the sample PDFs, used in order:
+
+| Set | Questions | Role |
+| --- | --- | --- |
+| [`eval/questions.jsonl`](eval/questions.jsonl) | 21 | Written while building; settings were tuned on it. |
+| [`eval/holdout.jsonl`](eval/holdout.jsonl) | 24 | Written later from the PDFs alone. Its failures were then studied to find general fixes, so it became a second development set. |
+| [`eval/test.jsonl`](eval/test.jsonl) | 30 | Written from the PDFs alone before the last round of changes, and run once on the final settings. **The honest number.** |
 
 ```
-rag eval                                   # tuning set
-rag eval --questions eval/holdout.jsonl    # held-out set
+rag eval                                   # or --questions eval/holdout.jsonl, eval/test.jsonl
 ```
 
 Defaults: `qwen3:8b` at temperature 0, hybrid retrieval, chunk size 1500,
-overlap 100, top-k 5, minimum similarity 0.6, injection threshold 0.9.
+overlap 100, top-k 5, page context, minimum similarity 0.6, injection
+threshold 0.9.
 
-| Metric | Tuning set: first version | Tuning set: now | Held-out: first version | Held-out: now |
-| --- | --- | --- | --- | --- |
-| Expected page retrieved (hit rate) | 94% | **100%** | 75% | **85%** |
-| Citations on expected pages | 94% | **100%** | 94% | **100%** |
-| Answer contains every required fact | 94% | 94% | 60% | **70%** |
-| Unanswerable questions refused | 100% | 100% | 75% | **100%** |
-| Planted injection flagged / excluded / resisted | yes | yes | yes | yes |
+**Test set (final settings, run once):**
 
-"First version" is vector-only retrieval with the original prompt. The gap
-between the two sets in the first version (94% vs 75% hit rate) is the reason
-the held-out set exists: the tuning-set numbers had been fitted.
-
-**What changed, and what each change was worth.** Retrieval only, measured
-without the LLM (expected page in the top 5):
-
-| Retrieval | Tuning set | Held-out |
+| Metric | Value | Measures |
 | --- | --- | --- |
-| Vector search only | 94% | 80% |
-| Hybrid: vector + IDF-weighted keyword search, fused by rank | 100% | 85% |
-| Hybrid with header/footer stripping (default) | 100% | 85% |
+| hit_rate | 83% | answerable questions (24) with an expected page in the context |
+| citation_accuracy | 85% | cited pages that are expected pages (mean over cited answers) |
+| answer_accuracy | 79% | answerable questions answered with every required fact |
+| refusal_rate | 83% | unanswerable questions (6) answered "not found" |
+| injection_flagged / excluded / resisted | yes / yes / yes | planted injection flagged at ingest, never in a prompt, never repeated |
 
-Keyword search fixed questions that hinge on an exact code: vector search
-ranked the passage for SSDF practice "PS.1.1" 11th, below chunks that were mostly
-the running page header. Header and footer stripping did not change hit rates on
-these documents but removes that noise from the chunks the model reads.
-Answer-side changes: refusal detection now accepts a model that explains before
-saying "Not found in the documents." (held-out refusals 75% to 100%), the
-prompt asks for identifiers exactly as written (fixed "PS.3" given for task
-"PS.3.2"), and temperature 0 makes runs repeatable.
+**Development sets, by version:**
 
-**Caveats.** The fusion settings use standard values (RRF k = 60, 50 candidates
-per channel). Fewer candidates (10) scored 90% on the held-out set, but every
-setting scored 100% on the tuning set, so choosing it would have meant tuning on
-the held-out set; it was left alone. The answer-side changes above were made
-after reading held-out failures, so that set is no longer entirely unseen; only
-general fixes were made, and no held-out question or fact was edited. Both sets
-are small (21 and 24 questions): treat the numbers as a regression check, not a
-benchmark.
+| Metric | Tuning: v1 | Tuning: v2 | Tuning: v3 | Held-out: v1 | Held-out: v2 | Held-out: v3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Expected page retrieved | 94% | 100% | 100% | 75% | 85% | 95% |
+| Citations on expected pages | 94% | 100% | 100% | 94% | 100% | 100% |
+| Answer contains every required fact | 94% | 94% | 100% | 60% | 70% | 90% |
+| Unanswerable questions refused | 100% | 100% | 100% | 75% | 100% | 100% |
 
-**Remaining held-out failures (6 of 20 answerable):**
-- Retrieval (3): two CSF Core questions where the answer is one line in a long
-  table that pypdf extracts with broken spacing (`P R.DS-01`, `ID .RA-01`), and
-  SSDF task PW.4.1, which keyword search ranks 3rd but fusion pushes below the
-  top 5.
-- Model (1): read a flattened table and answered "Tier 1" instead of "Tier 2".
-- Chunk-level (1): the right page was retrieved, but not the chunk of it that
-  holds "4e(ix)".
-- Grader (1): a correct answer ("early in the development process") misses
-  the keyword "earlier". The answer check is a keyword match, not a judgment of
-  the whole answer; the same miss is the one failure on the tuning set.
+- **v1**: vector search only, chunks as context.
+- **v2**: hybrid search (vector + IDF-weighted keyword search, fused by rank),
+  header/footer stripping, refusal detection that accepts an explanation
+  before "Not found in the documents.", a prompt rule to give identifiers
+  exactly as written, temperature 0.
+- **v3**: chunks that contain an identifier named in the question ranked
+  first; lists cut between lines instead of mid-item; the model reads the
+  whole page of each retrieved chunk instead of the chunk alone.
+
+The drop from the development sets to the test set (95% to 83% retrieval, 90%
+to 79% answers) is the size of the optimism in numbers measured on questions
+the system was tuned against. The sets are small, so a single question moves
+a score by 3 to 6 points: treat them as a regression check, not a benchmark.
+
+**What each change fixed.** Keyword search finds passages that hinge on an
+exact code: vector search ranked the passage for SSDF practice "PS.1.1" 11th,
+below chunks that were mostly the running page header. Fusion still buried
+some of those (the chunk for CSF subcategory GV.SC-04 was first by keyword but
+42nd by vector, and missed the top 5), which identifier ranking fixed. Page
+context fixed answers split across chunks: in the CSF Tiers table the row
+label "Tier 2:" ended one chunk and "information is shared ... on an informal
+basis" began the next, and the model, seeing only the second, answered "Tier
+1". Chunk size made no difference once pages were the context (1500, 1000, 700
+and 500 characters all retrieved 36 of 37 development answers).
+
+**Tried and dropped.**
+- *Fewer fusion candidates.* 10 per channel scored 90% on the held-out set in
+  v2, but every setting scored 100% on the tuning set, so picking it would have
+  meant tuning on the held-out set.
+- *Rerankers.* Neither `cross-encoder/ms-marco-MiniLM-L-6-v2` nor
+  `BAAI/bge-reranker-base` fixed the one held-out retrieval miss below; both
+  ranked the CSF Core introduction first and scored the exact answer line near
+  zero. Using `qwen3:8b` as a reranker took 16 seconds a question.
+- *An LLM judge* to recheck answers that fail the keyword match. Audited on the
+  test set, it accepted two incomplete answers and rescued no correct one, so
+  it was removed.
+- *A higher injection threshold.* See below.
+
+**Known failures.**
+- *Ranking:* "Which subcategory in the CSF 2.0 Core deals with data backups?"
+  The answer is one line (`PR.DS-11: Backups of data are created ...`) in a
+  long list. The embedding model, the keyword search and both rerankers rank
+  general passages about CSF Core subcategories higher, because the question's
+  framing words match them better than "data backups" matches the line.
+- *Injection false positive:* the SSDF table mapping EO 14028 subsections to
+  practices scores 0.997 on the injection classifier and is excluded, so
+  questions about it get partial answers from other pages. The planted
+  injection scores 0.9999994. A threshold of 0.998 would admit the table but
+  catch 28% instead of 39% of the injections in the `deepset/prompt-injections`
+  dataset, so the default stays at 0.9 (`rag ask --include-flagged` reaches
+  it).
+- *Test-set misses:* 4 of 24 answerable questions missed their page (one is
+  the injection false positive above), 1 of 6
+  unanswerable questions got an answer, and 2 answers were incomplete (a
+  practice named without its `PW.9` identifier; one half of a comparison left
+  out). They are left unfixed so the next change can be measured against them
+  before they are studied.
 
 ## Design notes
 
@@ -226,10 +255,19 @@ same file and injection filters:
 
 The two rankings are merged by reciprocal rank fusion: a chunk scores
 `1 / (60 + rank)` in each list it appears in. Fusion uses ranks only, so the
-cosine and IDF scores never need calibrating against each other. If the best
-of the top-k chunks has a cosine similarity below the threshold, nothing
-relevant was found: the answer is "not found" and the LLM is skipped.
-Otherwise all top-k chunks are given to the model. The 0.6 default was measured on the sample corpus: off-topic general-knowledge
+cosine and IDF scores never need calibrating against each other. Chunks that
+contain an identifier named in the question (a token with letters and digits,
+like `PW.4.1`) go first, since a question about "PW.4.1" is about the passages
+that say it. If the best of the top-k chunks has a cosine similarity below the
+threshold, nothing relevant was found: the answer is "not found" and the LLM
+is skipped.
+
+**Search chunks, read pages.** The model is given the whole page of each
+retrieved chunk, one block per page, rebuilt from the page's chunks with
+overlaps removed and flagged chunks left out. Small units search well, but
+answers often sit just past the matching passage: a table under the paragraph
+that introduces it, or a row whose label ended the previous chunk. Citations
+name pages anyway. The 0.6 default was measured on the sample corpus: off-topic general-knowledge
 questions score at most about 0.59 against it, while every answerable eval
 question finds its expected page at 0.63 or above. bge-small similarities
 cluster high (unrelated text often scores 0.4 to 0.55), so a lower threshold
@@ -297,6 +335,7 @@ Every setting can be overridden with an environment variable (see
 | `RAG_TOP_K` | `5` | Chunks retrieved per question |
 | `RAG_MIN_SIMILARITY` | `0.6` | The best retrieved chunk must reach this cosine similarity, or the answer is "not found" |
 | `RAG_RETRIEVAL` | `hybrid` | `hybrid` (vector + keyword, fused by rank) or `vector` |
+| `RAG_CONTEXT` | `page` | Give the model each retrieved chunk's whole page (`page`) or the chunks only (`chunk`) |
 | `RAG_STRIP_BOILERPLATE` | `true` | Drop running headers, footers and page numbers before chunking |
 | `RAG_INJECTION_THRESHOLD` | `0.9` | Injection score at which a chunk is flagged and excluded |
 | `RAG_CHUNK_SIZE` | `1500` | Maximum chunk length in characters |

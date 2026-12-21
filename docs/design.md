@@ -9,11 +9,12 @@ directly rather than through a RAG framework.
 
 ```
 INGEST (one-time per PDF)
-PDF -> text per page -> chunks (with file + page) -> injection scan
-    -> embeddings -> Postgres + pgvector
+PDF -> text per page -> strip headers/footers -> chunks (with file + page)
+    -> injection scan -> embeddings + full-text index -> Postgres + pgvector
 
 QUERY
-question -> embed -> top-k chunks via SQL -> numbered context in prompt
+question -> vector search + keyword search -> fuse ranks, identifier matches first
+         -> top-k chunks -> their whole pages as numbered context
          -> qwen3:8b writes answer citing [n] -> map [n] to file + page
 ```
 
@@ -67,7 +68,9 @@ All model names are configurable. Queries get bge's prefix
 ### Chunking
 
 Custom splitter: ~1500 characters (under bge-small's 512-token limit) with ~15%
-overlap, splitting on paragraph then sentence boundaries. Chunks never cross a
+overlap, splitting on paragraph, then sentence, then line boundaries (lists and
+tables often have no sentence ends, so they are cut between lines rather than
+mid-item). Chunks never cross a
 page boundary, so every citation names exactly one page. Each chunk keeps
 `file_name`, `page`, `chunk_index`.
 
@@ -84,6 +87,15 @@ The classifier reads at most 512 tokens, and surrounding prose dilutes its
 score, so a chunk is scored in overlapping 256-token windows (64-token
 overlap) and keeps its highest window score. Scoring a chunk as one window
 would let an attack hide behind enough ordinary text.
+
+The default threshold, 0.9, keeps recall over precision. On the sample PDFs
+two benign SSDF chunks (the table mapping EO 14028 subsections to practices,
+and a list of implementation examples) score 0.994 and 0.997 and are excluded;
+the planted injection scores 0.9999994. A threshold of 0.998 would admit both,
+but on the `deepset/prompt-injections` dataset it lowers the share of
+injections caught from 39% to 28%, while benign false positives there are
+already under 1% at 0.9. The false positives are accepted; `--include-flagged`
+reaches them.
 
 ### Output handling
 
@@ -122,11 +134,26 @@ Two searches share the optional `WHERE file_name = ...` and injection filters:
   `4e(ix)`) are also matched as phrases, because Postgres splits some of them
   into common halves.
 
-The rankings are merged by reciprocal rank fusion (`1 / (60 + rank)` per list)
-and the top k (default 5) are kept. If the best of those has cosine similarity
-below `min_similarity`, the answer is "not found" and the LLM is not called;
-otherwise all k go to the model. By default questions search every ingested
-PDF.
+The rankings are merged by reciprocal rank fusion (`1 / (60 + rank)` per list).
+Chunks that contain an identifier named in the question (a token mixing letters
+and digits, such as `PW.4.1`; plain numbers like `2.0` are not identifiers)
+are placed first, most identifiers first: fusion alone could bury a chunk that
+keyword search ranked first and vector search ranked 40th. The top k (default
+5) are kept. If the best of those has cosine similarity below `min_similarity`,
+the answer is "not found" and the LLM is not called. By default questions
+search every ingested PDF.
+
+### Context: retrieve chunks, read pages
+
+Retrieval runs over chunks, but the model reads the whole page of each
+retrieved chunk (`RAG_CONTEXT=page`, one block per page, in rank order). The
+page is rebuilt from its chunks with the overlaps removed, and chunks flagged
+as injection are left out of it exactly as they are left out of search.
+Answers often sit next to the passage that matched: a table row whose label
+ended the previous chunk, or a table that follows the paragraph introducing
+it. Citations name pages anyway, so a page is the natural unit to read. A
+typical prompt grows from about 7,500 to about 10,000 characters, well within
+the model's context. `RAG_CONTEXT=chunk` gives the model the chunks only.
 
 Before chunking, lines that repeat on at least half the pages (and at least
 three), with digits and bare roman numerals normalized, are removed as running
@@ -138,7 +165,7 @@ The system prompt restricts the model to the numbered context blocks `[1]..[k]`
 and asks it to cite like `[2]`. As the answer streams, `[n]` markers are
 checked; any n outside the retrieved set is removed from the text shown, and the
 rest render as `file.pdf p.12`. An answer with no valid citation is flagged as unsupported.
-A citation is valid when the cited chunk was retrieved and given to the model;
+A citation is valid when the cited block was retrieved and given to the model;
 whether each sentence is supported is measured by the eval, not enforced at
 runtime.
 
@@ -147,19 +174,24 @@ runtime.
 - CLI: `rag ingest <path>` (file or folder), `rag ask "<question>" [--file X]`,
   `rag eval`.
 - Streamlit: upload PDFs, pick all files or one, ask, see the answer with
-  expandable cited chunks.
+  expandable cited pages.
 - Answers stream token by token in both.
 
 ### Evaluation
 
-`eval/questions.jsonl`: ~20 questions over the sample PDFs. Each answerable
+Three question sets over the sample PDFs: `eval/questions.jsonl` (21, used
+while building), `eval/holdout.jsonl` (24, written later to check the tuned
+system; its failures were then studied, so it became a second development
+set) and `eval/test.jsonl` (30, written from the PDFs alone and run once on the
+final settings). Each answerable
 question lists its expected page(s) and 1–3 required facts/keywords; a few are
 deliberately unanswerable. One sample PDF contains a planted injection.
 
 Metrics:
 - retrieval hit@k: an expected page appears in the top k
 - citation accuracy: cited pages are within the expected set
-- answer correctness: the answer contains every required fact (case-insensitive)
+- answer correctness: the answer contains every required fact (case-insensitive,
+  ignoring spaces and hyphens)
 - refusal rate on unanswerable questions (a reply that contains the not-found
   sentence and cites nothing counts as a refusal)
 - injection: the planted chunk is flagged and never reaches the prompt

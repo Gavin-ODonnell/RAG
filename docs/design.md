@@ -55,7 +55,7 @@ question -> vector search + keyword search -> fuse ranks, identifier matches fir
 | Model | Runtime | Role |
 |---|---|---|
 | `qwen3:8b` | Ollama, GPU | Writes answers (thinking mode off) |
-| `BAAI/bge-small-en-v1.5` | sentence-transformers, CPU/GPU | Embeddings, 384-dim, normalized |
+| `BAAI/bge-base-en-v1.5` | sentence-transformers, CPU/GPU | Embeddings, 768-dim, normalized |
 | `protectai/deberta-v3-base-prompt-injection-v2` | transformers, CPU | Scores chunks for prompt injection at ingest |
 
 All model names are configurable. Queries get bge's prefix
@@ -67,7 +67,7 @@ All model names are configurable. Queries get bge's prefix
 
 ### Chunking
 
-Custom splitter: ~1500 characters (under bge-small's 512-token limit) with ~15%
+Custom splitter: ~1500 characters (under bge-base's 512-token limit) with ~15%
 overlap, splitting on paragraph, then sentence, then line boundaries (lists and
 tables often have no sentence ends, so they are cut between lines rather than
 mid-item). Chunks never cross a
@@ -115,7 +115,9 @@ defaulting to the compose settings.
 ```
 documents(id, file_name, file_hash UNIQUE, page_count, ingested_at)
 chunks(id, document_id FK ON DELETE CASCADE, page, chunk_index, text,
-       embedding vector(384), injection_score real NULL)
+       embedding vector(dim), injection_score real NULL)
+(dim is the embedding model's vector length; a schema built with one model
+refuses to open with another)
 HNSW index on chunks.embedding using vector_cosine_ops
 ```
 
@@ -139,7 +141,7 @@ Chunks that contain an identifier named in the question (a token mixing letters
 and digits, such as `PW.4.1`; plain numbers like `2.0` are not identifiers)
 are placed first, most identifiers first: fusion alone could bury a chunk that
 keyword search ranked first and vector search ranked 40th. The top k (default
-5) are kept. If the best of those has cosine similarity below `min_similarity`,
+8) are kept. If the best of those has cosine similarity below `min_similarity`,
 the answer is "not found" and the LLM is not called. By default questions
 search every ingested PDF.
 
@@ -179,11 +181,11 @@ runtime.
 
 ### Evaluation
 
-Three question sets over the sample PDFs: `eval/questions.jsonl` (21, used
-while building), `eval/holdout.jsonl` (24, written later to check the tuned
-system; its failures were then studied, so it became a second development
-set) and `eval/test.jsonl` (30, written from the PDFs alone and run once on the
-final settings). Each answerable
+Five question sets over the sample PDFs, each written from the PDFs alone:
+`eval/questions.jsonl` (21), `eval/holdout.jsonl` (24), `eval/test.jsonl` (30)
+and `eval/dev.jsonl` (60) are development data, used to choose settings;
+`eval/final.jsonl` (59, split at random from the same pool as `dev.jsonl`) is
+run once on the final settings. Each answerable
 question lists its expected page(s) and 1–3 required facts/keywords; a few are
 deliberately unanswerable. One sample PDF contains a planted injection.
 

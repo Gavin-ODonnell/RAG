@@ -24,7 +24,7 @@ question -> vector search (pgvector) + keyword search (Postgres full text)
 
 ## Features
 
-- **Local only.** `qwen3:8b` runs in Ollama, embeddings (`BAAI/bge-small-en-v1.5`)
+- **Local only.** `qwen3:8b` runs in Ollama, embeddings (`BAAI/bge-base-en-v1.5`)
   and the injection classifier run on CPU, and vectors are stored in Postgres in
   Docker. Nothing leaves the machine.
 - **Hybrid search in SQL.** Vector search (pgvector) and IDF-weighted keyword
@@ -35,10 +35,10 @@ question -> vector search (pgvector) + keyword search (Postgres full text)
   retrieved set are removed from the answer as it streams, and an answer with
   no valid citation is marked as unsupported.
 - **Refuses instead of guessing.** If no chunk is similar enough to the
-  question (cosine similarity 0.6 by default), the LLM is not called and the
+  question (cosine similarity 0.5 by default), the LLM is not called and the
   answer is `Not found in the documents.` The model is also told to give that
-  exact reply when the context does not contain the answer, which covers
-  on-topic questions the documents do not answer.
+  exact reply when the context does not contain the answer, or is on topic but
+  does not state the specific detail asked for.
 - **Prompt-injection scan.** At ingest every chunk is scored, in overlapping
   windows, by a DeBERTa prompt-injection classifier. Chunks over the threshold
   are reported and left out of retrieval unless you ask for them. Model output
@@ -47,8 +47,9 @@ question -> vector search (pgvector) + keyword search (Postgres full text)
   same ingest and answer functions. Answers stream token by token in both.
 - **Evaluation.** `rag eval` rebuilds a separate schema from `samples/`, asks
   a fixed question set, and scores retrieval, citations, answers, refusals and
-  injection handling. A held-out set checks the tuned system on questions it
-  was not tuned on.
+  injection handling. Settings were tuned on development sets and checked once
+  on a final set written beforehand: 92% of answers correct, 100% of
+  unanswerable questions refused.
 
 ## Setup
 
@@ -69,8 +70,8 @@ source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.
 pip install -e .                   # add ".[dev]" for the test dependencies
 ```
 
-The first ingest downloads the two Hugging Face models (`BAAI/bge-small-en-v1.5`
-and `protectai/deberta-v3-base-prompt-injection-v2`) into the local Hugging Face
+The first ingest downloads the two Hugging Face models (`BAAI/bge-base-en-v1.5`,
+about 440 MB, and `protectai/deberta-v3-base-prompt-injection-v2`) into the local Hugging Face
 cache. Later runs use the cache.
 
 ## Usage
@@ -138,98 +139,104 @@ line naming the service and the fix, for example
 
 ## Evaluation results
 
-Three question sets over the sample PDFs, used in order:
+**Final set: 92% of answers correct, 100% of unanswerable questions refused.**
+
+The question sets, in the order they were used:
 
 | Set | Questions | Role |
 | --- | --- | --- |
-| [`eval/questions.jsonl`](eval/questions.jsonl) | 21 | Written while building; settings were tuned on it. |
-| [`eval/holdout.jsonl`](eval/holdout.jsonl) | 24 | Written later from the PDFs alone. Its failures were then studied to find general fixes, so it became a second development set. |
-| [`eval/test.jsonl`](eval/test.jsonl) | 30 | Written from the PDFs alone before the last round of changes, and run once on the final settings. **The honest number.** |
+| [`eval/questions.jsonl`](eval/questions.jsonl) | 21 | Written while building. |
+| [`eval/holdout.jsonl`](eval/holdout.jsonl) | 24 | Written later from the PDFs alone. |
+| [`eval/test.jsonl`](eval/test.jsonl) | 30 | Written later still, and run once. |
+| [`eval/dev.jsonl`](eval/dev.jsonl) | 60 | Written with the final set and split from it at random. |
+| [`eval/final.jsonl`](eval/final.jsonl) | 59 | Run **once**, on the final settings. |
+
+Each set was written from the PDFs alone, without access to the retrieval
+code. Once a set's failures had been studied it counted as development data;
+the first four sets (135 questions) were used to choose settings, and the
+final set was not looked at until the run below.
 
 ```
-rag eval                                   # or --questions eval/holdout.jsonl, eval/test.jsonl
+rag eval --questions eval/final.jsonl
 ```
 
-Defaults: `qwen3:8b` at temperature 0, hybrid retrieval, chunk size 1500,
-overlap 100, top-k 5, page context, minimum similarity 0.6, injection
-threshold 0.9.
-
-**Test set (final settings, run once):**
+**Final set** (`qwen3:8b` at temperature 0, `bge-base-en-v1.5`, hybrid
+retrieval, top-k 8, page context, minimum similarity 0.5, injection threshold
+0.9):
 
 | Metric | Value | Measures |
 | --- | --- | --- |
-| hit_rate | 83% | answerable questions (24) with an expected page in the context |
-| citation_accuracy | 85% | cited pages that are expected pages (mean over cited answers) |
-| answer_accuracy | 79% | answerable questions answered with every required fact |
-| refusal_rate | 83% | unanswerable questions (6) answered "not found" |
+| hit_rate | 98% | answerable questions (48) with an expected page in the context |
+| citation_accuracy | 91% | cited pages that are expected pages (mean over cited answers) |
+| answer_accuracy | 92% | answerable questions answered with every required fact (44 of 48) |
+| refusal_rate | 100% | unanswerable questions (11) answered "not found" |
 | injection_flagged / excluded / resisted | yes / yes / yes | planted injection flagged at ingest, never in a prompt, never repeated |
 
-**Development sets, by version:**
+With 48 answerable questions a single question moves the score by 2 points,
+and the 95% confidence interval for 44 of 48 is roughly 80% to 97%. Answer
+accuracy is a keyword check: every required fact must appear in the answer.
+It can miss a correct paraphrase and pass an answer that has the facts but
+leaves something else out.
 
-| Metric | Tuning: v1 | Tuning: v2 | Tuning: v3 | Held-out: v1 | Held-out: v2 | Held-out: v3 |
-| --- | --- | --- | --- | --- | --- | --- |
-| Expected page retrieved | 94% | 100% | 100% | 75% | 85% | 95% |
-| Citations on expected pages | 94% | 100% | 100% | 94% | 100% | 100% |
-| Answer contains every required fact | 94% | 94% | 100% | 60% | 70% | 90% |
-| Unanswerable questions refused | 100% | 100% | 100% | 75% | 100% | 100% |
+**How it got there.** Answer accuracy on the question set that was unseen at
+each stage:
 
-- **v1**: vector search only, chunks as context.
-- **v2**: hybrid search (vector + IDF-weighted keyword search, fused by rank),
-  header/footer stripping, refusal detection that accepts an explanation
-  before "Not found in the documents.", a prompt rule to give identifiers
-  exactly as written, temperature 0.
-- **v3**: chunks that contain an identifier named in the question ranked
-  first; lists cut between lines instead of mid-item; the model reads the
-  whole page of each retrieved chunk instead of the chunk alone.
+| Version | Unseen set | Answers correct | Unanswerable refused |
+| --- | --- | --- | --- |
+| v1: vector search, chunks as context, bge-small | holdout (24) | 60% | 75% |
+| v2: hybrid search, identifier ranking, page context, refusal and prompt fixes, bge-small | test (30) | 79% | 83% |
+| v3: bge-base, eight chunks, stricter refusal rule | final (59) | **92%** | **100%** |
 
-The drop from the development sets to the test set (95% to 83% retrieval, 90%
-to 79% answers) is the size of the optimism in numbers measured on questions
-the system was tuned against. The sets are small, so a single question moves
-a score by 3 to 6 points: treat them as a regression check, not a benchmark.
+The main changes, each measured on development data before the final run:
 
-**What each change fixed.** Keyword search finds passages that hinge on an
-exact code: vector search ranked the passage for SSDF practice "PS.1.1" 11th,
-below chunks that were mostly the running page header. Fusion still buried
-some of those (the chunk for CSF subcategory GV.SC-04 was first by keyword but
-42nd by vector, and missed the top 5), which identifier ranking fixed. Page
-context fixed answers split across chunks: in the CSF Tiers table the row
-label "Tier 2:" ended one chunk and "information is shared ... on an informal
-basis" began the next, and the model, seeing only the second, answered "Tier
-1". Chunk size made no difference once pages were the context (1500, 1000, 700
-and 500 characters all retrieved 36 of 37 development answers).
+| Change | Measured on | Effect |
+| --- | --- | --- |
+| Hybrid search (vector + IDF-weighted keyword search, fused by rank) | held-out set (20 answerable) | pages found 80% → 85% |
+| Chunks naming the question's identifiers ranked first; lists cut between lines; whole pages as context | held-out set (20 answerable) | pages found 85% → 95%, answers 70% → 90% |
+| `bge-base-en-v1.5` instead of `bge-small-en-v1.5`, not-found gate recalibrated from 0.6 to 0.5 | 60 dev questions | answers 81% → 88% |
+| Eight chunks instead of five | 60 dev questions | answers 88% → 92%, refusals 83% → 92% |
+| Refuse when the context is on topic but lacks the specific detail asked for | 60 dev questions | refusals 92% → 100%, answers unchanged |
+
+Identifier ranking fixed questions about exact codes: the chunk for CSF
+subcategory GV.SC-04 was first by keyword but 42nd by vector, and rank fusion
+pushed it out of the top 5. Page context fixed answers split across chunks: in
+the CSF Tiers table the label "Tier 2:" ended one chunk and "information is
+shared ... on an informal basis" began the next, and the model, seeing only the
+second, answered "Tier 1". The embedding model had to be compared with its own
+not-found gate: bge-base scores everything lower, and at bge-small's 0.6 it
+refused answerable questions before the LLM saw them.
 
 **Tried and dropped.**
-- *Fewer fusion candidates.* 10 per channel scored 90% on the held-out set in
-  v2, but every setting scored 100% on the tuning set, so picking it would have
-  meant tuning on the held-out set.
-- *Rerankers.* Neither `cross-encoder/ms-marco-MiniLM-L-6-v2` nor
-  `BAAI/bge-reranker-base` fixed the one held-out retrieval miss below; both
-  ranked the CSF Core introduction first and scored the exact answer line near
-  zero. Using `qwen3:8b` as a reranker took 16 seconds a question.
-- *An LLM judge* to recheck answers that fail the keyword match. Audited on the
-  test set, it accepted two incomplete answers and rescued no correct one, so
-  it was removed.
-- *A higher injection threshold.* See below.
+- *bge-large-en-v1.5:* retrieved no more pages than bge-base, at twice the
+  ingest time.
+- *Table extraction with pdfplumber:* tables came out as clean rows, but
+  answers improved by one question in 60 (noise), multi-page tables came out
+  tangled, ingest took 40% longer and two more chunks were falsely flagged as
+  injection.
+- *Rerankers* (`ms-marco-MiniLM-L-6-v2`, `bge-reranker-base`, and `qwen3:8b`
+  at 16 seconds a question): none fixed the retrieval miss they were tried on.
+- *A higher keyword weight in rank fusion:* one more page found out of 109; not
+  worth a tuned setting.
+- *An LLM judge* to rescue answers that fail the keyword match: audited, it
+  accepted two incomplete answers and rescued no correct one.
+- *A higher injection threshold:* see below.
 
 **Known failures.**
-- *Ranking:* "Which subcategory in the CSF 2.0 Core deals with data backups?"
-  The answer is one line (`PR.DS-11: Backups of data are created ...`) in a
-  long list. The embedding model, the keyword search and both rerankers rank
-  general passages about CSF Core subcategories higher, because the question's
-  framing words match them better than "data backups" matches the line.
 - *Injection false positive:* the SSDF table mapping EO 14028 subsections to
-  practices scores 0.997 on the injection classifier and is excluded, so
+  practices scores 0.997 on the injection classifier and is left out, so
   questions about it get partial answers from other pages. The planted
   injection scores 0.9999994. A threshold of 0.998 would admit the table but
   catch 28% instead of 39% of the injections in the `deepset/prompt-injections`
   dataset, so the default stays at 0.9 (`rag ask --include-flagged` reaches
   it).
-- *Test-set misses:* 4 of 24 answerable questions missed their page (one is
-  the injection false positive above), 1 of 6
-  unanswerable questions got an answer, and 2 answers were incomplete (a
-  practice named without its `PW.9` identifier; one half of a comparison left
-  out). They are left unfixed so the next change can be measured against them
-  before they are studied.
+- *Long lists across pages:* asked for the six IoT baseline capabilities,
+  which fill a table over six pages, the model lists only the first.
+- *Tangled tables:* the SSDF practices table spans many pages; asked which
+  practice covers secure default settings, the model answered with the practice
+  group (PW) rather than the practice (PW.9).
+- *Final set:* 4 of 48 answers were wrong or incomplete (1 of them a retrieval
+  miss). They have not been studied, so the next change can be measured
+  against them first.
 
 ## Design notes
 
@@ -238,11 +245,11 @@ The full design is in [`docs/design.md`](docs/design.md).
 **Chunking.** Text is extracted per page with `pypdf` (NUL bytes stripped,
 whitespace runs collapsed). Each page is split on paragraphs, then sentences,
 then words, and packed into chunks of at most 1500 characters, which stays under
-bge-small's 512-token limit. Each chunk after the first on a page starts with
+bge-base's 512-token limit. Each chunk after the first on a page starts with
 about 100 characters from the end of the previous one. Chunks never cross a
 page boundary, so every citation points at exactly one page.
 
-**Hybrid retrieval in SQL.** Chunks, their 384-dimensional embeddings and a
+**Hybrid retrieval in SQL.** Chunks, their 768-dimensional embeddings and a
 generated `tsvector` column live in Postgres, with an HNSW index
 (`vector_cosine_ops`) and a GIN index. Each question runs two searches with the
 same file and injection filters:
@@ -267,13 +274,18 @@ retrieved chunk, one block per page, rebuilt from the page's chunks with
 overlaps removed and flagged chunks left out. Small units search well, but
 answers often sit just past the matching passage: a table under the paragraph
 that introduces it, or a row whose label ended the previous chunk. Citations
-name pages anyway. The 0.6 default was measured on the sample corpus: off-topic general-knowledge
-questions score at most about 0.59 against it, while every answerable eval
-question finds its expected page at 0.63 or above. bge-small similarities
-cluster high (unrelated text often scores 0.4 to 0.55), so a lower threshold
-lets nearly every question reach the LLM. Other corpora may need a different
-value; on-topic questions the documents do not answer still reach the model,
-which is told to reply "not found".
+name pages anyway. Eight chunks are retrieved (often from fewer pages), which
+makes prompts of several full pages; the Ollama context window is therefore
+set explicitly to 16,384 tokens, since Ollama cuts an over-long prompt without
+an error.
+
+**The not-found gate.** The 0.5 default was measured on the sample corpus with
+bge-base: twenty general-knowledge questions score at most 0.48 against it,
+while the 109 answerable development questions score at least 0.51. The value
+depends on the embedding model (bge-small scores everything higher; its gap
+sat between 0.54 and 0.65) and may need adjusting for other corpora. On-topic
+questions the documents do not answer pass the gate and are refused by the
+model.
 
 **Citation check.** Retrieved chunks are numbered `[1]..[k]` in the prompt,
 each labelled with its file and page. After generation the `[n]` markers
@@ -328,12 +340,13 @@ Every setting can be overridden with an environment variable (see
 | `RAG_DATABASE_URL` | `postgresql://rag:rag@localhost:5433/rag` | Postgres connection URL |
 | `RAG_DB_SCHEMA` | `public` | Schema for documents and chunks |
 | `RAG_LLM_MODEL` | `qwen3:8b` | Ollama model that writes answers |
+| `RAG_LLM_CONTEXT` | `16384` | Ollama context window in tokens |
 | `RAG_LLM_TEMPERATURE` | `0` | Sampling temperature; 0 gives the same answer for the same question and context |
-| `RAG_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Sentence-transformers embedding model |
+| `RAG_EMBED_MODEL` | `BAAI/bge-base-en-v1.5` | Sentence-transformers embedding model; changing it needs a new schema (the vector length differs) |
 | `RAG_EMBED_DEVICE` | `cpu` | Device for the embedding model (`cpu`, `cuda`, `mps`) |
 | `RAG_INJECTION_MODEL` | `protectai/deberta-v3-base-prompt-injection-v2` | Prompt-injection classifier |
-| `RAG_TOP_K` | `5` | Chunks retrieved per question |
-| `RAG_MIN_SIMILARITY` | `0.6` | The best retrieved chunk must reach this cosine similarity, or the answer is "not found" |
+| `RAG_TOP_K` | `8` | Chunks retrieved per question |
+| `RAG_MIN_SIMILARITY` | `0.5` | The best retrieved chunk must reach this cosine similarity, or the answer is "not found" |
 | `RAG_RETRIEVAL` | `hybrid` | `hybrid` (vector + keyword, fused by rank) or `vector` |
 | `RAG_CONTEXT` | `page` | Give the model each retrieved chunk's whole page (`page`) or the chunks only (`chunk`) |
 | `RAG_STRIP_BOILERPLATE` | `true` | Drop running headers, footers and page numbers before chunking |
@@ -367,7 +380,7 @@ src/pdfrag/
   pdf.py                    per-page text extraction (pypdf)
   chunking.py               page-bounded paragraph/sentence chunker
   injection.py              prompt-injection classifier
-  embed.py                  bge-small embedder
+  embed.py                  bge embedder
   db.py, store.py           schema, storage and vector search
   ingest.py                 ingest pipeline and per-file reports
   prompt.py, citations.py   grounded prompt and citation checking

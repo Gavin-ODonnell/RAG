@@ -41,7 +41,7 @@ def stubs(monkeypatch):
 def test_db(db_conn, monkeypatch):
     """Point ``factory.open_db`` at the (empty) ``rag_test`` schema."""
     url = Settings.from_env().database_url
-    monkeypatch.setattr(factory, "open_db", lambda settings, schema=None: db.connect(url, TEST_SCHEMA))
+    monkeypatch.setattr(factory, "open_db", lambda settings, schema=None, dim=384: db.connect(url, TEST_SCHEMA))
     return db_conn
 
 
@@ -151,7 +151,7 @@ def test_ask_db_unavailable_message(stubs, monkeypatch, capsys):
 
 
 def test_ingest_db_unavailable_message(stubs, monkeypatch, tmp_pdf_factory, capsys):
-    def down(settings, schema=None):
+    def down(settings, schema=None, dim=384):
         raise DatabaseUnavailable(settings.database_url)
 
     monkeypatch.setattr(factory, "open_db", down)

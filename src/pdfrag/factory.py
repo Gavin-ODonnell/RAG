@@ -26,15 +26,17 @@ def make_scanner(settings: Settings) -> InjectionScanner | None:
     return DebertaScanner(settings.injection_model)
 
 
-def open_db(settings: Settings, schema: str | None = None) -> psycopg.Connection:
+def open_db(settings: Settings, schema: str | None = None, dim: int = 384) -> psycopg.Connection:
     """Connect to the database and make sure the schema exists.
 
-    ``schema`` defaults to ``settings.db_schema``. Raises ``DatabaseUnavailable``.
+    ``schema`` defaults to ``settings.db_schema``; ``dim`` is the embedding
+    model's vector length. Raises ``DatabaseUnavailable``, or
+    ``EmbeddingDimensionMismatch`` if the schema was built with another model.
     """
     schema = schema or settings.db_schema
     conn = db.connect(settings.database_url, schema)
     try:
-        db.init_schema(conn, schema)
+        db.init_schema(conn, schema, dim)
     except BaseException:
         conn.close()
         raise

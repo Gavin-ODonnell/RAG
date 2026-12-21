@@ -64,7 +64,7 @@ def test_db(db_conn, monkeypatch, app_conns):
     """Point ``factory.open_db`` at the (empty) ``rag_test`` schema."""
     url = Settings.from_env().database_url
 
-    def open_db(settings, schema=None):
+    def open_db(settings, schema=None, dim=384):
         conn = db.connect(url, TEST_SCHEMA)
         app_conns.append(conn)
         return conn
@@ -163,7 +163,7 @@ def test_empty_database_prompts_to_upload(test_db, stubs):
 
 
 def test_database_down_shows_cli_message(stubs, monkeypatch):
-    def down(settings, schema=None):
+    def down(settings, schema=None, dim=384):
         raise DatabaseUnavailable(settings.database_url)
 
     monkeypatch.setattr(factory, "open_db", down)

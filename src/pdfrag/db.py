@@ -59,8 +59,38 @@ def _register_vector(conn: psycopg.Connection) -> bool:
     return True
 
 
+class EmbeddingDimensionMismatch(ValueError):
+    """The schema's stored vectors have a different length than the embedding model makes."""
+
+    def __init__(self, schema: str, stored: int, dim: int):
+        self.schema, self.stored, self.dim = schema, stored, dim
+        super().__init__(
+            f"Schema {schema!r} holds {stored}-dimensional embeddings, but the embedding model"
+            f" makes {dim}-dimensional ones. Use another RAG_DB_SCHEMA and ingest again,"
+            " or switch RAG_EMBED_MODEL back."
+        )
+
+
+def embedding_dimension(conn: psycopg.Connection, schema: str) -> int | None:
+    """Length of the vectors in ``schema.chunks``, or ``None`` if the table does not exist."""
+    row = conn.execute(
+        """SELECT a.atttypmod FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = %s AND c.relname = 'chunks' AND a.attname = 'embedding'""",
+        (schema,),
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
 def init_schema(conn: psycopg.Connection, schema: str, dim: int = 384) -> None:
-    """Create the extension, schema, tables and index if they do not exist."""
+    """Create the extension, schema, tables and index if they do not exist.
+
+    ``dim`` is the embedding length. Raises ``EmbeddingDimensionMismatch`` if the
+    schema already holds vectors of another length.
+    """
+    stored = embedding_dimension(conn, schema)
+    if stored is not None and stored != dim:
+        raise EmbeddingDimensionMismatch(schema, stored, dim)
     s = sql.Identifier(schema)
     statements = [
         sql.SQL("CREATE EXTENSION IF NOT EXISTS vector SCHEMA public"),

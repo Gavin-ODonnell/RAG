@@ -10,7 +10,7 @@ import psycopg
 from pdfrag import evaluate, factory, store
 from pdfrag.answer import Answer, answer_question
 from pdfrag.config import Settings
-from pdfrag.db import DatabaseUnavailable, redact_url
+from pdfrag.db import DatabaseUnavailable, EmbeddingDimensionMismatch, redact_url
 from pdfrag.ingest import IngestReport, find_pdfs, ingest_path
 from pdfrag.llm import LLMUnavailable
 from pdfrag.terminal import safe_for_terminal
@@ -30,7 +30,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _fail(str(exc))
     try:
         return args.handler(args, settings)
-    except CliError as exc:
+    except (CliError, EmbeddingDimensionMismatch) as exc:
         return _fail(str(exc))
     except (DatabaseUnavailable, psycopg.OperationalError, LLMUnavailable) as exc:
         return _fail(service_error_message(exc, settings))
@@ -99,9 +99,9 @@ def _ingest(args: argparse.Namespace, settings: Settings) -> int:
     if not files:
         raise CliError(f"No PDF files found in {args.path}")
 
-    conn = factory.open_db(settings)
+    embedder = factory.make_embedder(settings)
+    conn = factory.open_db(settings, dim=embedder.dim)
     try:
-        embedder = factory.make_embedder(settings)
         scanner = factory.make_scanner(settings)
         reports = ingest_path(conn, args.path, embedder, settings, scanner)
     finally:
@@ -127,7 +127,8 @@ def format_report(report: IngestReport) -> list[str]:
 
 
 def _ask(args: argparse.Namespace, settings: Settings) -> int:
-    conn = factory.open_db(settings)
+    embedder = factory.make_embedder(settings)
+    conn = factory.open_db(settings, dim=embedder.dim)
     try:
         files = store.list_files(conn)
         if not files:
@@ -135,7 +136,6 @@ def _ask(args: argparse.Namespace, settings: Settings) -> int:
         if args.file is not None and args.file not in files:
             raise CliError(f"Unknown file {args.file!r}. Ingested files: {', '.join(files)}")
 
-        embedder = factory.make_embedder(settings)
         generator = factory.make_generator(settings)
         streamed: list[str] = []
 

@@ -141,7 +141,7 @@ def run_eval(
     conn = db.connect(settings.database_url, schema)
     try:
         db.drop_schema(conn, schema)
-        db.init_schema(conn, schema)
+        db.init_schema(conn, schema, embedder.dim)
         reports = ingest_path(conn, Path(samples_dir), embedder, settings, scanner)
         forbidden = sorted({s for q in questions for s in q["must_not_contain"]})
         rows: list[QuestionResult] = []

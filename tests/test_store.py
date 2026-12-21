@@ -249,3 +249,20 @@ def test_page_context_keeps_one_block_per_page_at_best_similarity(db_conn):
     assert len(pages) == 1
     assert pages[0].similarity == pytest.approx(max(h.similarity for h in hits))
     assert pages[0].text == "First chunk text.\nSecond chunk text."
+
+
+def test_init_schema_sizes_vectors_and_refuses_another_dimension(db_conn):
+    schema = "rag_test_dim"
+    from pdfrag.config import Settings
+
+    conn = db.connect(Settings.from_env().database_url, schema)
+    try:
+        db.drop_schema(conn, schema)
+        db.init_schema(conn, schema, 768)
+        db.init_schema(conn, schema, 768)  # same dimension: no-op
+        assert db.embedding_dimension(conn, schema) == 768
+        with pytest.raises(db.EmbeddingDimensionMismatch, match="768.*384"):
+            db.init_schema(conn, schema, 384)
+    finally:
+        db.drop_schema(conn, schema)
+        conn.close()

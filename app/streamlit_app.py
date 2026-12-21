@@ -21,7 +21,7 @@ from pdfrag import factory, store
 from pdfrag.answer import Answer, answer_question
 from pdfrag.cli import format_report, service_error_message
 from pdfrag.config import Settings
-from pdfrag.db import DatabaseUnavailable
+from pdfrag.db import DatabaseUnavailable, EmbeddingDimensionMismatch
 from pdfrag.embed import Embedder
 from pdfrag.ingest import IngestReport, InjectionScanner, ingest_path
 from pdfrag.llm import Generator, LLMUnavailable
@@ -61,7 +61,7 @@ def get_conn(settings: Settings) -> psycopg.Connection:
     """This session's database connection, reopened if it was closed or broken."""
     conn = st.session_state.get("conn")
     if conn is None or conn.closed or conn.broken:
-        conn = factory.open_db(settings)
+        conn = factory.open_db(settings, dim=embedder_for(settings).dim)
         st.session_state.conn = conn
     return conn
 
@@ -274,6 +274,8 @@ def main() -> None:
         if not isinstance(exc, LLMUnavailable):
             drop_conn()
         st.error(service_error_message(exc, settings))
+    except EmbeddingDimensionMismatch as exc:
+        st.error(str(exc))
 
 
 main()

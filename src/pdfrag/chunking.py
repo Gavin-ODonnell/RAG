@@ -2,8 +2,9 @@
 
 Each page is split into paragraphs (on blank lines); paragraphs are packed
 greedily into chunks of at most ``size`` characters. Paragraphs that are too
-long are split on sentence ends, and sentences that are still too long are
-split on whitespace or, failing that, by characters. Every chunk after the
+long are split on sentence ends; sentences that are still too long (lists and
+tables often have no sentence ends) are split on line breaks, then on
+whitespace or, failing that, by characters. Every chunk after the
 first on a page starts with the tail (about ``overlap`` characters, trimmed to
 a word boundary) of the previous chunk; that prefix counts toward ``size``.
 Chunks never span two pages, so each chunk cites exactly one page.
@@ -19,6 +20,7 @@ _WHITESPACE = re.compile(r"\s+")
 
 PARAGRAPH_SEP = "\n\n"
 SENTENCE_SEP = " "
+LINE_SEP = "\n"
 
 
 def chunk_pages(pages: list[Page], size: int, overlap: int) -> list[Chunk]:
@@ -63,16 +65,23 @@ def _pieces(text: str, limit: int) -> list[tuple[str, str]]:
         if not paragraph:
             continue
         if len(paragraph) <= limit:
-            units = [paragraph]
+            units = [(SENTENCE_SEP, paragraph)]
         else:
             units = []
             for sentence in _SENTENCE_END.split(paragraph):
                 sentence = sentence.strip()
                 if not sentence:
                     continue
-                units.extend([sentence] if len(sentence) <= limit else _hard_split(sentence, limit))
-        for i, unit in enumerate(units):
-            pieces.append((PARAGRAPH_SEP if i == 0 else SENTENCE_SEP, unit))
+                if len(sentence) <= limit:
+                    units.append((SENTENCE_SEP, sentence))
+                    continue
+                # Lists and tables often have no sentence ends: cut between lines.
+                for line in sentence.split("\n"):
+                    line = line.strip()
+                    if line:
+                        units.extend((LINE_SEP, part) for part in ([line] if len(line) <= limit else _hard_split(line, limit)))
+        for i, (sep, unit) in enumerate(units):
+            pieces.append((PARAGRAPH_SEP if i == 0 else sep, unit))
     return pieces
 
 
@@ -114,3 +123,35 @@ def _overlap_prefix(previous: str, n: int) -> str:
             tail = tail[match.end():]
         # No whitespace at all: an unbreakable token, keep the character overlap.
     return tail.strip()
+
+
+MIN_OVERLAP = 10
+
+
+def merge_chunks(texts: list[str]) -> str:
+    """Join consecutive chunks of one page, dropping each chunk's overlap prefix.
+
+    A chunk's prefix is a word-aligned tail of the chunk before it; it is
+    recognised as the longest start of the chunk (at least ``MIN_OVERLAP``
+    characters, ending before whitespace) that ends the previous chunk. Chunks
+    that do not overlap, for instance because one between them was left out,
+    are joined with a newline.
+    """
+    if not texts:
+        return ""
+    merged = texts[0]
+    previous = texts[0]
+    for text in texts[1:]:
+        cut = _overlap_length(previous, text)
+        rest = text[cut:].lstrip()
+        if rest:
+            merged = f"{merged}\n{rest}" if cut == 0 else f"{merged} {rest}"
+        previous = text
+    return merged
+
+
+def _overlap_length(previous: str, text: str) -> int:
+    for n in range(min(len(previous), len(text)), MIN_OVERLAP - 1, -1):
+        if (n == len(text) or text[n].isspace()) and previous.endswith(text[:n]):
+            return n
+    return 0

@@ -190,3 +190,18 @@ def test_cited_answer_mentioning_not_found_is_still_an_answer(geo, embedder):
     generator = StubGenerator(["Lava erupts [1]. Its age is not found in the documents."])
     answer = answer_question(VOLCANO_Q, geo, embedder, generator, SETTINGS)
     assert not answer.not_found and answer.supported
+
+
+def test_page_context_gives_the_model_the_whole_page(db_conn, embedder, tmp_pdf_factory):
+    tail = "A later paragraph on this page names the caldera rim."
+    page = VOLCANO + "\n\n" + " ".join(["Ash clouds drift with the prevailing winds."] * 8) + "\n\n" + tail
+    settings = dataclasses.replace(SETTINGS, chunk_size=200, chunk_overlap=20, top_k=1, min_similarity=0.0)
+    ingest_path(db_conn, tmp_pdf_factory("v.pdf", [page]), embedder, settings)
+
+    by_page = answer_question(VOLCANO_Q, db_conn, embedder, StubGenerator(["a [1]"]), settings)
+    assert len(by_page.hits) == 1 and "basalt" in by_page.hits[0].text and tail in by_page.hits[0].text
+
+    by_chunk = answer_question(
+        VOLCANO_Q, db_conn, embedder, StubGenerator(["a [1]"]), dataclasses.replace(settings, context="chunk")
+    )
+    assert "basalt" in by_chunk.hits[0].text and tail not in by_chunk.hits[0].text

@@ -18,7 +18,7 @@ from pdfrag.prompt import NOT_FOUND, build_messages
 class Answer:
     """A generated answer.
 
-    ``hits`` are the context blocks given to the model, in prompt order, so
+    ``hits`` are the context blocks (pages, or chunks) given to the model, in prompt order, so
     citation ``[n]`` refers to ``hits[n - 1]``. ``supported`` is true when the
     answer has at least one valid citation.
     """
@@ -48,7 +48,9 @@ def answer_question(
     ``settings.retrieval`` is ``"vector"``. When the best retrieved chunk's
     cosine similarity is below ``settings.min_similarity`` nothing relevant was
     found: the generator is not called and the answer is ``NOT_FOUND``.
-    Otherwise all ``top_k`` retrieved chunks are given to the model. Chunks flagged as prompt injection
+    Otherwise the model is given, by default, the full page of each of the
+    ``top_k`` retrieved chunks (one block per page); with ``settings.context``
+    set to ``"chunk"`` it gets the chunks themselves. Chunks flagged as prompt injection
     are left out of retrieval unless ``include_flagged`` is set. ``on_token``
     receives the streamed answer as it arrives, with citation numbers that name
     no retrieved chunk already removed; ``text`` is the same filtered answer and
@@ -62,6 +64,8 @@ def answer_question(
         hits = store.search(conn, query, settings.top_k, file_name, max_injection)
     if not hits or max(h.similarity for h in hits) < settings.min_similarity:
         return Answer(question, NOT_FOUND, [], [], [], not_found=True, supported=False)
+    if settings.context == "page":
+        hits = store.page_context(conn, hits, max_injection)
 
     raw: list[str] = []
     shown: list[str] = []

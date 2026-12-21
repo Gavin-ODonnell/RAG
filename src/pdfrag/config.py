@@ -10,6 +10,7 @@ from pathlib import Path
 ENV_PREFIX = "RAG_"
 DOTENV = Path(".env")
 RETRIEVAL_MODES = ("hybrid", "vector")
+CONTEXT_MODES = ("page", "chunk")
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 
@@ -30,6 +31,7 @@ class Settings:
     chunk_overlap: int = 100
     upload_dir: str = "data/uploads"
     retrieval: str = "hybrid"
+    context: str = "page"
     strip_boilerplate: bool = True
 
     def __post_init__(self) -> None:
@@ -43,6 +45,10 @@ class Settings:
         if self.retrieval not in RETRIEVAL_MODES:
             raise ValueError(
                 f"{ENV_PREFIX}RETRIEVAL must be one of {', '.join(RETRIEVAL_MODES)}, got {self.retrieval!r}"
+            )
+        if self.context not in CONTEXT_MODES:
+            raise ValueError(
+                f"{ENV_PREFIX}CONTEXT must be one of {', '.join(CONTEXT_MODES)}, got {self.context!r}"
             )
         if self.top_k < 1:
             raise ValueError(f"{ENV_PREFIX}TOP_K must be at least 1, got {self.top_k}")

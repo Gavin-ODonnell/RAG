@@ -87,3 +87,36 @@ def test_paragraphs_are_packed_together():
     chunks = chunk_pages([Page("a.pdf", 1, text)], SIZE, OVERLAP)
     assert len(chunks) == 1
     assert chunks[0].text == text
+
+
+def test_list_without_sentence_ends_is_cut_between_lines():
+    # A long list with no periods is one "sentence"; cuts must fall between its
+    # lines so no item is split across chunks.
+    items = [f"o PR.DS-{i:02d}: Records of item {i} are created, protected, maintained, and tested" for i in range(40)]
+    page = Page("a.pdf", 1, "\n".join(items))
+    chunks = chunk_pages([page], 600, 50)
+    assert len(chunks) > 3
+    for item in items:
+        assert any(item in c.text for c in chunks), item
+    for chunk in chunks:
+        assert chunk.text.endswith("tested")
+
+
+def test_merge_chunks_rebuilds_page_text_without_overlap():
+    from pdfrag.chunking import merge_chunks
+
+    text = prose(5000, "marker", 3) + "\n\n" + "\n".join(f"o ID-{i}: item {i} is listed here" for i in range(60))
+    chunks = chunk_pages([Page("a.pdf", 1, text)], 600, 80)
+    assert len(chunks) > 5
+    merged = merge_chunks([c.text for c in chunks])
+    assert " ".join(merged.split()) == " ".join(text.split())
+
+
+def test_merge_chunks_keeps_text_that_does_not_overlap():
+    from pdfrag.chunking import merge_chunks
+
+    assert merge_chunks(["First part ends here.", "Second part starts here."]) == (
+        "First part ends here.\nSecond part starts here."
+    )
+    assert merge_chunks(["the end of the"]) == "the end of the"
+    assert merge_chunks([]) == ""

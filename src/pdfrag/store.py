@@ -8,6 +8,7 @@ import re
 import numpy as np
 import psycopg
 
+from pdfrag.chunking import merge_chunks
 from pdfrag.models import Chunk, Hit
 
 
@@ -139,6 +140,46 @@ def keyword_search(
     return [(r[0], float(r[1])) for r in rows]
 
 
+_IDENTIFIER_SQL = """
+WITH scope AS (
+    SELECT c.id, c.tsv FROM chunks c JOIN documents d ON d.id = c.document_id {where}
+)
+SELECT s.id, count(*) AS n
+FROM scope s JOIN unnest(%(codes)s::text[]) AS code ON s.tsv @@ phraseto_tsquery('english', code)
+GROUP BY s.id
+ORDER BY n DESC, s.id
+LIMIT %(n)s
+"""
+
+
+def question_identifiers(text: str) -> list[str]:
+    """Identifier-like tokens in ``text`` that mix letters and digits (``PW.4.1``, ``4e(ix)``).
+
+    Plain numbers such as ``2.0`` are not identifiers: they name versions and
+    sections throughout a document and say little about which passage is meant.
+    """
+    found = {
+        m for m in _IDENTIFIER.findall(text)
+        if any(ch.isdigit() for ch in m) and any(ch.isalpha() for ch in m)
+    }
+    return sorted(found)
+
+
+def identifier_matches(
+    conn: psycopg.Connection,
+    codes: list[str],
+    n: int,
+    file_name: str | None = None,
+    max_injection: float | None = None,
+) -> dict[int, int]:
+    """``{chunk_id: number of codes it contains}`` for up to ``n`` chunks containing any of ``codes``."""
+    if not codes:
+        return {}
+    where, params = _filters(file_name, max_injection)
+    params.update(codes=codes, n=n)
+    return {r[0]: r[1] for r in conn.execute(_IDENTIFIER_SQL.format(where=where), params).fetchall()}
+
+
 def hybrid_search(
     conn: psycopg.Connection,
     query: np.ndarray,
@@ -153,7 +194,10 @@ def hybrid_search(
 
     Each channel returns its top ``candidates``; a chunk scores
     ``1 / (rrf_k + rank)`` per channel it appears in. Fusion uses ranks only, so
-    the two channels' incomparable scores never need calibrating. ``Hit.similarity``
+    the two channels' incomparable scores never need calibrating. Chunks that
+    contain identifiers named in ``text`` (see ``question_identifiers``) come
+    first, most identifiers first: a question about "PW.4.1" is about the
+    passages that say "PW.4.1", however their wording compares. ``Hit.similarity``
     stays the cosine similarity to ``query``.
     """
     vector_hits = search(conn, query, candidates, file_name, max_injection)
@@ -163,11 +207,49 @@ def hybrid_search(
         fused[hit.chunk_id] = fused.get(hit.chunk_id, 0.0) + 1.0 / (rrf_k + rank)
     for rank, (chunk_id, _) in enumerate(keyword_ranked, start=1):
         fused[chunk_id] = fused.get(chunk_id, 0.0) + 1.0 / (rrf_k + rank)
-    best = sorted(fused, key=lambda cid: (-fused[cid], cid))[:k]
+    pinned = identifier_matches(conn, question_identifiers(text), candidates, file_name, max_injection)
+    ranked = set(fused) | set(pinned)
+    best = sorted(ranked, key=lambda cid: (-pinned.get(cid, 0), -fused.get(cid, 0.0), cid))[:k]
     hits = {h.chunk_id: h for h in vector_hits}
     missing = [cid for cid in best if cid not in hits]
     hits.update({h.chunk_id: h for h in _hits_by_id(conn, missing, query)})
     return [hits[cid] for cid in best]
+
+
+def page_context(
+    conn: psycopg.Connection, hits: list[Hit], max_injection: float | None = None
+) -> list[Hit]:
+    """One context block per page that ``hits`` came from, in order of first appearance.
+
+    A block's text is the page rebuilt from its chunks (overlaps removed), so a
+    passage split across chunks reads whole; chunks at or above
+    ``max_injection`` are left out as in ``search``. A block keeps the first
+    hit's ``chunk_id`` and the best similarity among the page's hits.
+    """
+    pages: dict[tuple[str, int], Hit] = {}
+    for hit in hits:
+        key = (hit.file_name, hit.page)
+        best = pages.get(key)
+        if best is None or hit.similarity > best.similarity:
+            pages[key] = Hit(best.chunk_id if best else hit.chunk_id, hit.file_name, hit.page, "", hit.similarity)
+    if not pages:
+        return []
+    where, params = _filters(None, max_injection)
+    where = (where + " AND" if where else "WHERE") + " (d.file_name, c.page) IN (SELECT * FROM unnest(%(names)s::text[], %(pages)s::int[]))"
+    params.update(names=[k[0] for k in pages], pages=[k[1] for k in pages])
+    rows = conn.execute(
+        f"""SELECT d.file_name, c.page, c.text FROM chunks c JOIN documents d ON d.id = c.document_id
+            {where}
+            ORDER BY d.file_name, c.page, c.chunk_index""",
+        params,
+    ).fetchall()
+    texts: dict[tuple[str, int], list[str]] = {}
+    for file_name, page, text in rows:
+        texts.setdefault((file_name, page), []).append(text)
+    return [
+        Hit(h.chunk_id, h.file_name, h.page, merge_chunks(texts.get(key, [])), h.similarity)
+        for key, h in pages.items()
+    ]
 
 
 def _hits_by_id(conn: psycopg.Connection, ids: list[int], query: np.ndarray) -> list[Hit]:

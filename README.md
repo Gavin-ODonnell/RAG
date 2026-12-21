@@ -10,17 +10,7 @@ pipeline is written directly in Python, with no RAG framework.
 
 ## How it works
 
-```
-INGEST (one-time per PDF)
-PDF -> text per page -> strip headers/footers -> chunks (with file + page)
-    -> injection scan -> embeddings + full-text index -> Postgres + pgvector
-
-QUERY
-question -> vector search (pgvector) + keyword search (Postgres full text)
-         -> fuse rankings (RRF), identifier matches first -> top-k chunks
-         -> each chunk's whole page as numbered context in prompt
-         -> qwen3:8b writes answer citing [n] -> map [n] to file + page
-```
+![Architecture: ingest (extract, chunk, injection scan, embed) into Postgres + pgvector; query (hybrid search, rank fusion, not-found gate, page context, qwen3:8b, citation check); final-test results](docs/architecture.svg)
 
 ## Features
 
